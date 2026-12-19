@@ -6,10 +6,12 @@ import (
 	"OpenLinkHub/src/logger"
 	"OpenLinkHub/src/stats"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -768,5 +770,323 @@ func TestGetDeviceData_NeverSeenChannelHasNoTimestamp(t *testing.T) {
 
 	if got := d.Devices[0].UpdatedAt; got != 0 {
 		t.Errorf("fan updatedAt = %d without a valid reading, want 0", got)
+	}
+}
+
+// channelOf returns the snapshot of one channel
+func channelOf(t *testing.T, snapshot Snapshot, channelId int) ChannelSnapshot {
+	t.Helper()
+	for _, channel := range snapshot.Channels {
+		if channel.ChannelId == channelId {
+			return channel
+		}
+	}
+	t.Fatalf("channel %d not in snapshot: %+v", channelId, snapshot.Channels)
+	return ChannelSnapshot{}
+}
+
+func TestSnapshot_DescribesChannels(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	d.DeviceProfile = &DeviceProfile{Labels: map[int]string{0: "Stand fan", 2: "Stand temperature"}}
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+	d.getDeviceData()
+
+	snapshot := d.Snapshot()
+
+	if snapshot.Serial != testSerial || !snapshot.Now.Equal(clock.Now()) {
+		t.Errorf("snapshot serial %q at %v, want %q at %v", snapshot.Serial, snapshot.Now, testSerial, clock.Now())
+	}
+	if len(snapshot.Channels) != 2 || snapshot.Channels[0].ChannelId != 0 || snapshot.Channels[1].ChannelId != 2 {
+		t.Fatalf("channels = %+v, want channel 0 then channel 2", snapshot.Channels)
+	}
+	fan := snapshot.Channels[0]
+	if !fan.IsFan || fan.IsProbe || fan.Label != "Stand fan" || fan.Profile != "Normal" {
+		t.Errorf("fan = %+v, want a fan labelled \"Stand fan\" on profile \"Normal\"", fan)
+	}
+	if !fan.Valid || fan.Rpm != 900 || !fan.LastValidAt.Equal(clock.Now()) {
+		t.Errorf("fan = %+v, want a valid 900 RPM read just now", fan)
+	}
+	if fan.CoolingState != "" || fan.FallbackDuty != 0 {
+		t.Errorf("fan cooling state = %q / %d, want it left empty", fan.CoolingState, fan.FallbackDuty)
+	}
+	probe := snapshot.Channels[1]
+	if probe.IsFan || !probe.IsProbe || probe.Label != "Stand temperature" {
+		t.Errorf("probe = %+v, want a probe labelled \"Stand temperature\"", probe)
+	}
+	if !probe.Valid || probe.TempC != float32(31.7) {
+		t.Errorf("probe = %+v, want a valid 31.7", probe)
+	}
+}
+
+func TestSnapshot_ValidZeroRpm(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+	d.getDeviceData()
+
+	hub.fans[0].rpm = 0
+	pollAfter(d, clock, time.Second)
+
+	fan := channelOf(t, d.Snapshot(), 0)
+	if !fan.Valid || fan.Rpm != 0 {
+		t.Errorf("fan = %+v, want a valid reading of 0 RPM", fan)
+	}
+	if !fan.LastValidAt.Equal(clock.Now()) {
+		t.Errorf("fan last valid at %v, want %v", fan.LastValidAt, clock.Now())
+	}
+}
+
+// Staleness comes from the age of the reading, so it must show even when
+// polling has stopped and nothing cleared the stored values.
+func TestSnapshot_StaleWithoutPolling(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+	d.getDeviceData()
+	lastValid := clock.Now()
+
+	clock.Advance(5 * time.Second)
+	if fan := channelOf(t, d.Snapshot(), 0); !fan.Valid || fan.Rpm != 900 {
+		t.Errorf("fan = %+v at the stale interval, want it still valid at 900", fan)
+	}
+
+	clock.Advance(time.Millisecond)
+	snapshot := d.Snapshot()
+	fan := channelOf(t, snapshot, 0)
+	if fan.Valid || fan.Rpm != 0 {
+		t.Errorf("fan = %+v past the stale interval, want not valid and 0 RPM", fan)
+	}
+	if !fan.LastValidAt.Equal(lastValid) {
+		t.Errorf("fan last valid at %v, want it kept at %v", fan.LastValidAt, lastValid)
+	}
+	probe := channelOf(t, snapshot, 2)
+	if probe.Valid || probe.TempC != 0 {
+		t.Errorf("probe = %+v past the stale interval, want not valid and 0", probe)
+	}
+}
+
+func TestSnapshot_NeverReadChannelIsNotValid(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+
+	fan := channelOf(t, d.Snapshot(), 0)
+	if fan.Valid || !fan.LastValidAt.IsZero() {
+		t.Errorf("fan = %+v before the first poll, want not valid and no timestamp", fan)
+	}
+}
+
+func TestSnapshot_OnlineByAge(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+
+	if snapshot := d.Snapshot(); snapshot.Online || !snapshot.LastReadAt.IsZero() {
+		t.Errorf("snapshot = %+v before the first poll, want offline and no read time", snapshot)
+	}
+
+	d.getDeviceData()
+	lastRead := clock.Now()
+	if snapshot := d.Snapshot(); !snapshot.Online || !snapshot.LastReadAt.Equal(lastRead) {
+		t.Errorf("snapshot = %+v after a poll, want online and read at %v", snapshot, lastRead)
+	}
+
+	clock.Advance(5 * time.Second)
+	if !d.Snapshot().Online {
+		t.Error("offline at the stale interval, want online")
+	}
+
+	clock.Advance(time.Millisecond)
+	if snapshot := d.Snapshot(); snapshot.Online || !snapshot.LastReadAt.Equal(lastRead) {
+		t.Errorf("snapshot = %+v past the stale interval, want offline with the read time kept", snapshot)
+	}
+
+	d.getDeviceData()
+	if !d.Snapshot().Online {
+		t.Error("offline after polling resumed, want online")
+	}
+
+	// Unplugged: the driver stops, whatever the age of the last poll
+	d.Exit = true
+	if d.Snapshot().Online {
+		t.Error("online on a stopped device, want offline")
+	}
+}
+
+func TestSnapshot_OfflineDuringReadErrors(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+	d.getDeviceData()
+
+	hub.readErr = errUSB
+	for i := 0; i < 6; i++ {
+		pollAfter(d, clock, time.Second)
+	}
+
+	if d.Snapshot().Online {
+		t.Error("online after 6 s of failed polls, want offline")
+	}
+}
+
+func TestSnapshot_DutyUnknownUntilRequested(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	hub.probes[0].status = probeConnected
+	d.getDevices()
+
+	snapshot := d.Snapshot()
+	if fan := channelOf(t, snapshot, 0); fan.Duty != -1 || fan.DutyConfirmed || !fan.DutyAt.IsZero() {
+		t.Errorf("fan duty = %d confirmed %v at %v, want unknown", fan.Duty, fan.DutyConfirmed, fan.DutyAt)
+	}
+	if probe := channelOf(t, snapshot, 2); probe.Duty != -1 {
+		t.Errorf("probe duty = %d, want -1", probe.Duty)
+	}
+}
+
+func TestSnapshot_DutyConfirmed(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0].status = fanConnected
+	d.getDevices()
+	clock.Advance(time.Second)
+
+	d.UpdateDeviceSpeed(0, 70)
+
+	fan := channelOf(t, d.Snapshot(), 0)
+	if fan.Duty != 70 || !fan.DutyConfirmed {
+		t.Errorf("fan duty = %d confirmed %v, want 70 confirmed", fan.Duty, fan.DutyConfirmed)
+	}
+	if !fan.DutyAt.Equal(clock.Now()) {
+		t.Errorf("fan duty at %v, want %v", fan.DutyAt, clock.Now())
+	}
+}
+
+func TestSnapshot_DutyNotConfirmed(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0].status = fanConnected
+	d.getDevices()
+	d.UpdateDeviceSpeed(0, 70)
+
+	// The next request never reaches the hub
+	hub.writeErr = errUSB
+	clock.Advance(time.Second)
+	d.UpdateDeviceSpeed(0, 40)
+
+	fan := channelOf(t, d.Snapshot(), 0)
+	if fan.Duty != 40 || fan.DutyConfirmed {
+		t.Errorf("fan duty = %d confirmed %v, want 40 not confirmed", fan.Duty, fan.DutyConfirmed)
+	}
+	if !fan.DutyAt.Equal(clock.Now()) {
+		t.Errorf("fan duty at %v, want %v", fan.DutyAt, clock.Now())
+	}
+}
+
+func TestSnapshot_DutyOfLateFan(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	d.getDevices()
+
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDeviceData()
+
+	fan := channelOf(t, d.Snapshot(), 0)
+	if fan.Duty != defaultSpeedValue || !fan.DutyConfirmed {
+		t.Errorf("fan duty = %d confirmed %v, want the default %d confirmed", fan.Duty, fan.DutyConfirmed, defaultSpeedValue)
+	}
+}
+
+func TestSnapshot_ReturnsCopies(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+	d.getDeviceData()
+
+	first := d.Snapshot()
+	first.Channels[0].Rpm = 1
+	first.Channels[0].Label = "changed"
+	first.Channels = append(first.Channels, ChannelSnapshot{ChannelId: 9})
+
+	second := d.Snapshot()
+	if len(second.Channels) != 1 || second.Channels[0].Rpm != 900 || second.Channels[0].Label == "changed" {
+		t.Errorf("second snapshot = %+v, want it untouched by edits to the first", second.Channels)
+	}
+	if d.Devices[0].Rpm != 900 || len(d.Devices) != 1 {
+		t.Errorf("driver state changed through a snapshot: %+v", d.Devices[0])
+	}
+
+	// A later poll must not reach into a snapshot taken earlier
+	hub.fans[0].rpm = 1200
+	pollAfter(d, clock, time.Second)
+	if second.Channels[0].Rpm != 900 {
+		t.Errorf("earlier snapshot rpm = %d after a later poll, want 900", second.Channels[0].Rpm)
+	}
+}
+
+// Run with -race: the poller and speed writes update state while the
+// dashboard reads snapshots, and discovery swaps the channel map meanwhile.
+func TestSnapshot_ConcurrentWithPollAndSetSpeed(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			if i == 100 {
+				hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+			}
+			d.getDeviceData()
+			d.setSpeed(map[int]byte{0: 60}, 0)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			d.Snapshot()
+		}
+	}()
+	wg.Wait()
+
+	if got := len(d.Snapshot().Channels); got != 2 {
+		t.Errorf("channels = %d, want 2", got)
+	}
+}
+
+// GET /api/devices/ marshals the device by reflection, so the new state must
+// show up there and the unexported seam fields must not break it.
+func TestDevice_JSONCarriesFreshnessAndDuty(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+	d.getDeviceData()
+	d.UpdateDeviceSpeed(0, 70)
+
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("unable to marshal device: %v", err)
+	}
+	var decoded struct {
+		UpdatedAt int64 `json:"updatedAt"`
+		Devices   map[string]struct {
+			UpdatedAt     int64 `json:"updatedAt"`
+			Duty          int   `json:"duty"`
+			DutyConfirmed bool  `json:"dutyConfirmed"`
+		} `json:"devices"`
+	}
+	if err = json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unable to decode device JSON: %v", err)
+	}
+
+	now := clock.Now().UnixMilli()
+	fan := decoded.Devices["0"]
+	if decoded.UpdatedAt != now || fan.UpdatedAt != now {
+		t.Errorf("updatedAt = %d (device) / %d (fan), want %d", decoded.UpdatedAt, fan.UpdatedAt, now)
+	}
+	if fan.Duty != 70 || !fan.DutyConfirmed {
+		t.Errorf("fan duty = %d confirmed %v, want 70 confirmed", fan.Duty, fan.DutyConfirmed)
 	}
 }

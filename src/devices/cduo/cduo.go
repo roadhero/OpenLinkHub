@@ -196,8 +196,11 @@ type Devices struct {
 	IsTemperatureProbe bool
 	ExternalLed        bool
 	CellSize           uint8
-	UpdatedAt          int64 `json:"updatedAt"` // Unix ms of the last valid reading, 0 = never
+	UpdatedAt          int64 `json:"updatedAt"`     // Unix ms of the last valid reading, 0 = never
+	Duty               int16 `json:"duty"`          // Last requested speed in percent, -1 = unknown
+	DutyConfirmed      bool  `json:"dutyConfirmed"` // The hub acknowledged the last requested speed
 	lastValid          time.Time
+	dutyAt             time.Time
 }
 
 // hidDevice is the part of the HID handle the driver uses
@@ -249,6 +252,7 @@ type Device struct {
 	instance           *common.Device
 	UpdatedAt          int64 `json:"updatedAt"` // Unix ms of the last poll where every read succeeded, 0 = never
 	lastRead           time.Time
+	stateMu            sync.RWMutex // Guards channel readings, duty, timestamps and the Devices map swap for Snapshot
 }
 
 // Init will initialize a new device
@@ -1263,9 +1267,11 @@ func (d *Device) getDeviceData() {
 				// A connected fan reporting 0 is a valid reading of a stopped fan
 				rpm := int16(binary.LittleEndian.Uint16(currentSensor))
 				if rpm >= 0 {
+					d.stateMu.Lock()
 					d.Devices[m].Rpm = rpm
 					d.Devices[m].lastValid = now
 					d.Devices[m].UpdatedAt = now.UnixMilli()
+					d.stateMu.Unlock()
 				}
 			}
 		}
@@ -1305,10 +1311,13 @@ func (d *Device) getDeviceData() {
 			if _, ok := d.Devices[m]; ok {
 				temp := float32(int16(binary.LittleEndian.Uint16(currentSensor[1:3]))) / 10.0
 				if temp > 0 {
+					temperatureString := dashboard.GetDashboard().TemperatureToString(temp)
+					d.stateMu.Lock()
 					d.Devices[m].Temperature = temp
-					d.Devices[m].TemperatureString = dashboard.GetDashboard().TemperatureToString(temp)
+					d.Devices[m].TemperatureString = temperatureString
 					d.Devices[m].lastValid = now
 					d.Devices[m].UpdatedAt = now.UnixMilli()
+					d.stateMu.Unlock()
 				}
 			}
 		}
@@ -1316,8 +1325,10 @@ func (d *Device) getDeviceData() {
 	}
 
 	// All three reads succeeded
+	d.stateMu.Lock()
 	d.lastRead = now
 	d.UpdatedAt = now.UnixMilli()
+	d.stateMu.Unlock()
 }
 
 // expireDeviceData will clear readings older than the stale interval and
@@ -1332,9 +1343,11 @@ func (d *Device) expireDeviceData(now time.Time) {
 		}
 
 		if now.Sub(value.lastValid) > staleAfter {
+			d.stateMu.Lock()
 			value.Rpm = 0
 			value.Temperature = 0
 			value.TemperatureString = ""
+			d.stateMu.Unlock()
 		}
 
 		temperatureString := ""
@@ -2174,6 +2187,7 @@ func (d *Device) newFan(i int) *Devices {
 		HasTemps:    false,
 		Label:       label,
 		CellSize:    4,
+		Duty:        -1,
 	}
 	if label == "Pump" {
 		device.ContainsPump = true
@@ -2207,6 +2221,7 @@ func (d *Device) newProbe(i, m int) *Devices {
 		HasTemps:           true,
 		IsTemperatureProbe: true,
 		Label:              label,
+		Duty:               -1,
 	}
 	return device
 }
@@ -2220,7 +2235,10 @@ func (d *Device) addDevice(channelId int, device *Devices) {
 		devices[key] = value
 	}
 	devices[channelId] = device
+
+	d.stateMu.Lock()
 	d.Devices = devices
+	d.stateMu.Unlock()
 }
 
 // getDevices will fetch all devices connected to a hub
@@ -2507,9 +2525,30 @@ func (d *Device) saveDeviceProfile() {
 	d.loadDeviceProfiles()
 }
 
+// setDuty will record the speed requested for each channel and whether the
+// device acknowledged it
+func (d *Device) setDuty(data map[int]byte, confirmed bool) {
+	now := d.now()
+
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
+	for channelId, value := range data {
+		if device, ok := d.Devices[channelId]; ok {
+			device.Duty = int16(value)
+			device.DutyConfirmed = confirmed
+			device.dutyAt = now
+		}
+	}
+}
+
 // setSpeed will generate a speed buffer and send it to a device.
 // It returns true only when the device acknowledged the new speed.
-func (d *Device) setSpeed(data map[int]byte, mode uint8) bool {
+func (d *Device) setSpeed(data map[int]byte, mode uint8) (confirmed bool) {
+	defer func() {
+		d.setDuty(data, confirmed)
+	}()
+
 	if d.Exit {
 		return false
 	}
