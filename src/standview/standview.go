@@ -101,6 +101,9 @@ type Status struct {
 	Duty            DutyStatus       `json:"duty"`
 	Cooling         CoolingStatus    `json:"cooling"`
 	History         HistoryStatus    `json:"history"`
+
+	// Pi is absent when the host has no Raspberry Pi sensors.
+	Pi *PiStatus `json:"pi,omitempty"`
 }
 
 type ControllerStatus struct {
@@ -175,11 +178,20 @@ type View struct {
 	lastTemp   float64
 	hasTemp    bool
 	shownProbe int // channel id the history belongs to, -1 until one is known
+
+	pi *PiMonitor // nil when the Pi's own readings are not reported
 }
 
 // New returns a View whose uptime starts at now().
 func New(now func() time.Time, source func() Input) *View {
 	return &View{now: now, source: source, start: now(), shownProbe: -1}
+}
+
+// AttachPi adds the Raspberry Pi's own readings to every status. Call it
+// before the view is shared. The monitor is sampled by its owner, not here:
+// a slow sensor read must not hold up the stand.
+func (v *View) AttachPi(monitor *PiMonitor) {
+	v.pi = monitor
 }
 
 // Sample reads the source once and updates what needs continuity: the
@@ -358,6 +370,10 @@ func (v *View) Status() Status {
 	})
 
 	status.History = v.history(now, sameProbe)
+	if v.pi != nil {
+		// Its own lock, held only for a field copy; no sensor is read here.
+		status.Pi = v.pi.Status()
+	}
 	return status
 }
 
@@ -515,7 +531,8 @@ var (
 )
 
 // Init starts the service-wide view: one sample now, then one per second for
-// the life of the process. A second call is ignored.
+// the life of the process, and the same for the Raspberry Pi's own sensors.
+// A second call is ignored.
 func Init(source func() Input) {
 	defaultMu.Lock()
 	defer defaultMu.Unlock()
@@ -523,7 +540,9 @@ func Init(source func() Input) {
 		return
 	}
 
+	pi := NewPiMonitor(time.Now, NewPiReader(PiHwmonRoot).Read)
 	view := New(time.Now, source)
+	view.AttachPi(pi)
 	view.Sample()
 	defaultView = view
 
@@ -532,6 +551,17 @@ func Init(source func() Input) {
 		defer ticker.Stop()
 		for range ticker.C {
 			view.Sample()
+		}
+	}()
+
+	// The Pi's sensors get their own ticker, first read included, so that
+	// nothing they do can delay the stand sampler or a status request.
+	go func() {
+		pi.Sample()
+		ticker := time.NewTicker(sampleInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			pi.Sample()
 		}
 	}()
 }
