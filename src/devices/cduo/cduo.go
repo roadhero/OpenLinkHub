@@ -59,6 +59,7 @@ var (
 	headerSize                 = 2
 	headerWriteSize            = 4
 	deviceRefreshInterval      = 1000
+	deviceStaleInterval        = 5000
 	defaultSpeedValue          = 50
 	temperaturePullingInterval = 3000
 	ledStartIndex              = 6
@@ -195,6 +196,8 @@ type Devices struct {
 	IsTemperatureProbe bool
 	ExternalLed        bool
 	CellSize           uint8
+	UpdatedAt          int64 `json:"updatedAt"` // Unix ms of the last valid reading, 0 = never
+	lastValid          time.Time
 }
 
 // hidDevice is the part of the HID handle the driver uses
@@ -244,6 +247,8 @@ type Device struct {
 	RGBModes           []string
 	queue              chan []byte
 	instance           *common.Device
+	UpdatedAt          int64 `json:"updatedAt"` // Unix ms of the last poll where every read succeeded, 0 = never
+	lastRead           time.Time
 }
 
 // Init will initialize a new device
@@ -1209,6 +1214,10 @@ func (d *Device) getDeviceData() {
 		return
 	}
 
+	// Readings expire and stats follow on every path out, failed reads included
+	now := d.now()
+	defer d.expireDeviceData(now)
+
 	// Channels
 	channels := d.read(modeGetFans, "getDeviceData")
 	if channels == nil {
@@ -1251,9 +1260,12 @@ func (d *Device) getDeviceData() {
 				logger.Log(logger.Fields{"serial": d.Serial, "channelId": m}).Info("Fan detected after startup")
 			}
 			if _, ok := d.Devices[m]; ok {
+				// A connected fan reporting 0 is a valid reading of a stopped fan
 				rpm := int16(binary.LittleEndian.Uint16(currentSensor))
-				if rpm > 0 {
+				if rpm >= 0 {
 					d.Devices[m].Rpm = rpm
+					d.Devices[m].lastValid = now
+					d.Devices[m].UpdatedAt = now.UnixMilli()
 				}
 			}
 		}
@@ -1295,34 +1307,54 @@ func (d *Device) getDeviceData() {
 				if temp > 0 {
 					d.Devices[m].Temperature = temp
 					d.Devices[m].TemperatureString = dashboard.GetDashboard().TemperatureToString(temp)
+					d.Devices[m].lastValid = now
+					d.Devices[m].UpdatedAt = now.UnixMilli()
 				}
 			}
 		}
 		m++
 	}
 
-	// Update stats
+	// All three reads succeeded
+	d.lastRead = now
+	d.UpdatedAt = now.UnixMilli()
+}
+
+// expireDeviceData will clear readings older than the stale interval and
+// update stats. UpdatedAt is kept, so the age of the last valid reading stays
+// visible.
+func (d *Device) expireDeviceData(now time.Time) {
+	staleAfter := time.Duration(deviceStaleInterval) * time.Millisecond
 	for key, value := range d.Devices {
+		if value.UpdatedAt == 0 {
+			// No valid reading yet
+			continue
+		}
+
+		if now.Sub(value.lastValid) > staleAfter {
+			value.Rpm = 0
+			value.Temperature = 0
+			value.TemperatureString = ""
+		}
+
 		temperatureString := ""
 		rpmString := ""
-		if value.Rpm > 0 || value.Temperature > 0 {
-			if value.Temperature > 0 {
-				temperatureString = dashboard.GetDashboard().TemperatureToString(value.Temperature)
-			}
-			if value.Rpm > 0 {
-				rpmString = fmt.Sprintf("%v RPM", value.Rpm)
-			}
-			stats.UpdateDeviceStats(
-				d.Serial,
-				value.Name,
-				temperatureString,
-				rpmString,
-				value.Label,
-				key,
-				value.Temperature,
-				int(value.Rpm),
-			)
+		if value.Temperature > 0 {
+			temperatureString = dashboard.GetDashboard().TemperatureToString(value.Temperature)
 		}
+		if value.Rpm > 0 {
+			rpmString = fmt.Sprintf("%v RPM", value.Rpm)
+		}
+		stats.UpdateDeviceStats(
+			d.Serial,
+			value.Name,
+			temperatureString,
+			rpmString,
+			value.Label,
+			key,
+			value.Temperature,
+			int(value.Rpm),
+		)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"OpenLinkHub/src/common"
 	"OpenLinkHub/src/config"
 	"OpenLinkHub/src/logger"
+	"OpenLinkHub/src/stats"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -606,5 +607,166 @@ func TestGetDeviceData_DiscoversAfterFailedStartupRead(t *testing.T) {
 	}
 	if _, ok := d.Devices[2]; !ok {
 		t.Errorf("probe not registered as channel 2 after recovery: %v", d.Devices)
+	}
+}
+
+// pollAfter moves the clock forward and runs one poll
+func pollAfter(d *Device, clock *fakeClock, step time.Duration) {
+	clock.Advance(step)
+	d.getDeviceData()
+}
+
+func TestGetDeviceData_StallReportsZero(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+	d.getDeviceData()
+	if got := d.Devices[0].Rpm; got != 900 {
+		t.Fatalf("fan rpm = %d, want 900", got)
+	}
+
+	// The hub still reports the fan, but the rotor stopped
+	hub.fans[0].rpm = 0
+	pollAfter(d, clock, time.Second)
+
+	if got := d.Devices[0].Rpm; got != 0 {
+		t.Errorf("fan rpm = %d after a stall, want 0", got)
+	}
+	if got, want := d.Devices[0].UpdatedAt, clock.Now().UnixMilli(); got != want {
+		t.Errorf("fan updatedAt = %d, want %d (the stall is a fresh reading)", got, want)
+	}
+}
+
+func TestGetDeviceData_LostTachExpires(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+	d.getDeviceData()
+	lastValid := clock.Now().UnixMilli()
+	if got := d.Devices[0].UpdatedAt; got != lastValid {
+		t.Fatalf("fan updatedAt = %d, want %d", got, lastValid)
+	}
+
+	hub.fans[0].status = fanDisconnected
+	pollAfter(d, clock, 5*time.Second)
+	if got := d.Devices[0].Rpm; got != 900 {
+		t.Errorf("fan rpm = %d at the stale interval, want the last reading 900", got)
+	}
+
+	pollAfter(d, clock, time.Millisecond)
+	if got := d.Devices[0].Rpm; got != 0 {
+		t.Errorf("fan rpm = %d past the stale interval, want 0", got)
+	}
+	if got := d.Devices[0].UpdatedAt; got != lastValid {
+		t.Errorf("fan updatedAt = %d, want it kept at %d", got, lastValid)
+	}
+}
+
+func TestGetDeviceData_ProbeRemovedExpires(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+	d.getDeviceData()
+	lastValid := clock.Now().UnixMilli()
+	if got := stats.GetDeviceTemperature(testSerial, 2); got != float32(31.7) {
+		t.Fatalf("stats temperature = %v, want 31.7", got)
+	}
+
+	hub.probes[0].status = probeMissing
+	pollAfter(d, clock, 5*time.Second)
+	if got := d.Devices[2].Temperature; got != float32(31.7) {
+		t.Errorf("probe temperature = %v at the stale interval, want the last reading 31.7", got)
+	}
+
+	pollAfter(d, clock, time.Millisecond)
+	probe := d.Devices[2]
+	if probe.Temperature != 0 || probe.TemperatureString != "" {
+		t.Errorf("probe = %v %q past the stale interval, want 0 and an empty string", probe.Temperature, probe.TemperatureString)
+	}
+	if probe.UpdatedAt != lastValid {
+		t.Errorf("probe updatedAt = %d, want it kept at %d", probe.UpdatedAt, lastValid)
+	}
+	if got := d.getTemperatureProbeTemperature(2); got != 0 {
+		t.Errorf("speed loop would read %v from the removed probe, want 0", got)
+	}
+	if got := stats.GetDeviceTemperature(testSerial, 2); got != 0 {
+		t.Errorf("stats temperature = %v past the stale interval, want 0", got)
+	}
+}
+
+func TestGetDeviceData_UnchangedTemperatureStaysFresh(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+
+	for i := 0; i < 10; i++ {
+		pollAfter(d, clock, time.Second)
+	}
+
+	probe := d.Devices[2]
+	if probe.Temperature != float32(31.7) {
+		t.Errorf("probe temperature = %v, want 31.7", probe.Temperature)
+	}
+	if got, want := probe.UpdatedAt, clock.Now().UnixMilli(); got != want {
+		t.Errorf("probe updatedAt = %d, want %d (the last poll)", got, want)
+	}
+}
+
+func TestGetDeviceData_ReadErrorThenRecovery(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+	d.getDeviceData()
+	lastRead := clock.Now().UnixMilli()
+	if d.UpdatedAt != lastRead {
+		t.Fatalf("device updatedAt = %d after a full poll, want %d", d.UpdatedAt, lastRead)
+	}
+
+	hub.readErr = errUSB
+	for i := 0; i < 6; i++ {
+		pollAfter(d, clock, time.Second)
+	}
+	if d.UpdatedAt != lastRead {
+		t.Errorf("device updatedAt = %d during USB errors, want it kept at %d", d.UpdatedAt, lastRead)
+	}
+	if got := d.Devices[0].Rpm; got != 0 {
+		t.Errorf("fan rpm = %d after 6 s of USB errors, want 0", got)
+	}
+	if got := d.Devices[2].Temperature; got != 0 {
+		t.Errorf("probe temperature = %v after 6 s of USB errors, want 0", got)
+	}
+	if got := stats.GetDeviceTemperature(testSerial, 2); got != 0 {
+		t.Errorf("stats temperature = %v after 6 s of USB errors, want 0", got)
+	}
+
+	hub.readErr = nil
+	pollAfter(d, clock, time.Second)
+	now := clock.Now().UnixMilli()
+	if d.UpdatedAt != now {
+		t.Errorf("device updatedAt = %d after recovery, want %d", d.UpdatedAt, now)
+	}
+	if got := d.Devices[0].Rpm; got != 900 {
+		t.Errorf("fan rpm = %d after recovery, want 900", got)
+	}
+	if got := d.Devices[2].Temperature; got != float32(31.7) {
+		t.Errorf("probe temperature = %v after recovery, want 31.7", got)
+	}
+	if got := d.Devices[0].UpdatedAt; got != now {
+		t.Errorf("fan updatedAt = %d after recovery, want %d", got, now)
+	}
+}
+
+func TestGetDeviceData_NeverSeenChannelHasNoTimestamp(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+
+	// The tach is lost before the first poll
+	hub.fans[0].status = fanDisconnected
+	pollAfter(d, clock, time.Second)
+
+	if got := d.Devices[0].UpdatedAt; got != 0 {
+		t.Errorf("fan updatedAt = %d without a valid reading, want 0", got)
 	}
 }
