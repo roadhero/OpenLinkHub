@@ -2633,6 +2633,11 @@ func (d *Device) setSpeed(data map[int]byte, mode uint8) (confirmed bool) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
+
+	// A device stopped during the write answers nothing, the buffer is just empty
+	if d.Exit {
+		return false
+	}
 	return true
 }
 

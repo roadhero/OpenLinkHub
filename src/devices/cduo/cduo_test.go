@@ -1256,3 +1256,19 @@ func TestGetDeviceData_TwoConsecutivePollsRegister(t *testing.T) {
 		t.Errorf("readings = %d RPM / %v, want 900 / 31.7 from the registering poll", d.Devices[0].Rpm, d.Devices[2].Temperature)
 	}
 }
+
+// A device unplugged during the write still gets an all-zero buffer back
+// from the transfer, which must not count as an acknowledgement.
+func TestSetSpeed_ExitDuringWrite(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	d.getDevices()
+	hub.onSpeedWrite = func() { d.Exit = true }
+
+	if ok := d.setSpeed(map[int]byte{0: 60}, 0); ok {
+		t.Error("setSpeed() = true although the device stopped during the write, want false")
+	}
+	if d.Devices[0].Duty != 60 || d.Devices[0].DutyConfirmed {
+		t.Errorf("duty = %d confirmed %v, want 60 not confirmed", d.Devices[0].Duty, d.Devices[0].DutyConfirmed)
+	}
+}
