@@ -246,5 +246,8 @@ is already open.
 - The Ubuntu Sans or Ubuntu font must be installed; the page ships no fonts.
 - Restart the kiosk browser after upgrading OpenLinkHub, so that it does not
   keep cached copies of the page files.
+- `index.html` refers to `stand.css?v=N` and `stand.js?v=N`. Raise `N` on both
+  whenever either file changes, so a browser that kept the old ones fetches
+  the new pair together.
 - Cooling runs in the service. Closing the browser, losing the display or
   reloading the page leaves it running.
