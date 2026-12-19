@@ -2598,253 +2598,272 @@ func (d *Device) setSpeed(data map[int]byte, mode uint8) (confirmed bool) {
 func (d *Device) updateDeviceSpeed() {
 	d.timerSpeed = time.NewTicker(time.Duration(temperaturePullingInterval) * time.Millisecond)
 	go func() {
-		tmp := make(map[int]string)
-		channelSpeeds := map[int]byte{}
-
-		for _, device := range d.Devices {
-			if device.IsTemperatureProbe {
-				continue
-			}
-			channelSpeeds[device.ChannelId] = byte(defaultSpeedValue)
-		}
+		state := d.newCoolingTickState()
 		for {
 			select {
 			case <-d.timerSpeed.C:
-				var temp float32 = 0
-				for _, device := range d.Devices {
-					if device.HasTemps {
-						continue // Temperature probes
-					}
-
-					profiles := temperatures.GetTemperatureProfile(device.Profile)
-					if profiles == nil {
-						profiles = temperatures.GetTemperatureProfile("Normal")
-					}
-
-					switch profiles.Sensor {
-					case temperatures.SensorTypeGPU:
-						{
-							temp = temperatures.GetNVIDIAGpuTemperature(0)
-							if temp == 0 {
-								temp = temperatures.GetAMDGpuTemperature()
-								if temp == 0 {
-									if d.Debug {
-										logger.Log(logger.Fields{"temperature": temp}).Warn("Unable to get sensor temperature. Going to fallback to CPU")
-									}
-									temp = temperatures.GetCpuTemperature()
-								}
-							}
-						}
-					case temperatures.SensorTypeCPU:
-						{
-							temp = temperatures.GetCpuTemperature()
-							if temp == 0 {
-								if d.Debug {
-									logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get CPU temperature.")
-								}
-							}
-						}
-					case temperatures.SensorTypeStorage:
-						{
-							temp = temperatures.GetStorageTemperature(profiles.Device)
-							if temp == 0 {
-								if d.Debug {
-									logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get storage temperature.")
-								}
-							}
-						}
-					case temperatures.SensorTypeTemperatureProbe:
-						{
-							if strings.HasPrefix(profiles.Device, i2cPrefix) {
-								temp = temperatures.GetMemoryTemperature(profiles.ChannelId)
-							} else {
-								temp = d.getTemperatureProbeTemperature(profiles.ChannelId)
-							}
-
-							if temp == 0 {
-								if d.Debug {
-									logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "channelId": profiles.ChannelId}).Warn("Unable to get probe temperature.")
-								}
-							}
-						}
-					case temperatures.SensorTypeCpuGpu:
-						{
-							cpuTemp := temperatures.GetCpuTemperature()
-							gpuTemp := temperatures.GetNVIDIAGpuTemperature(0)
-							if gpuTemp == 0 {
-								gpuTemp = temperatures.GetAMDGpuTemperature()
-							}
-
-							if gpuTemp == 0 {
-								if d.Debug {
-									logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "channelId": profiles.ChannelId, "cpu": cpuTemp, "gpu": gpuTemp}).Warn("Unable to get GPU temperature. Setting to 50")
-								}
-								gpuTemp = 50
-							}
-
-							temp = float32(math.Max(float64(cpuTemp), float64(gpuTemp)))
-							if temp == 0 {
-								if d.Debug {
-									logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "channelId": profiles.ChannelId, "cpu": cpuTemp, "gpu": gpuTemp}).Warn("Unable to get maximum temperature value out of 2 numbers.")
-								}
-							}
-						}
-					case temperatures.SensorTypeExternalHwMon:
-						{
-							temp = temperatures.GetHwMonTemperature(profiles.Device)
-							if temp == 0 {
-								if d.Debug {
-									logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get hwmon temperature.")
-								}
-							}
-						}
-					case temperatures.SensorTypeExternalExecutable:
-						{
-							temp = temperatures.GetExternalBinaryTemperature(profiles.Device)
-							if temp == 0 {
-								logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "binary": profiles.Device}).Warn("Unable to get temperature from binary.")
-							}
-						}
-					case temperatures.SensorTypeMultiGPU:
-						{
-							temp = temperatures.GetGpuTemperatureIndex(int(profiles.GPUIndex))
-							if temp == 0 {
-								if d.Debug {
-									logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get hwmon temperature.")
-								}
-							}
-						}
-					case temperatures.SensorTypeGlobalTemperature:
-						{
-							temp = stats.GetDeviceTemperature(profiles.Device, profiles.ChannelId)
-							if temp == 0 {
-								if d.Debug {
-									logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get hwmon temperature.")
-								}
-							}
-						}
-					case temperatures.SensorTypeMultiGPUs:
-						{
-							maxGpuTemp := float32(0)
-
-							for _, index := range config.GetConfig().NvidiaGpuIndex {
-								gpuTemp := temperatures.GetNVIDIAGpuTemperature(index)
-								if gpuTemp == 0 {
-									if d.Debug {
-										logger.Log(logger.Fields{
-											"temperature": gpuTemp,
-											"serial":      d.Serial,
-											"channelId":   profiles.ChannelId,
-											"gpuIndex":    index,
-										}).Warn("Unable to get GPU temperature. Setting to 50")
-									}
-									gpuTemp = 50
-								}
-
-								if gpuTemp > maxGpuTemp {
-									maxGpuTemp = gpuTemp
-								}
-							}
-							temp = maxGpuTemp
-						}
-					}
-
-					// All temps failed, default to 50
-					if temp == 0 {
-						temp = 50
-					}
-
-					if config.GetConfig().GraphProfiles {
-						pumpValue := temperatures.Interpolate(profiles.Points[0], temp)
-						fansValue := temperatures.Interpolate(profiles.Points[1], temp)
-
-						pump := int(math.Round(float64(pumpValue)))
-						fans := int(math.Round(float64(fansValue)))
-
-						// Failsafe
-						if fans < 20 && !profiles.ZeroRpm {
-							fans = 20
-						}
-
-						if device.ContainsPump {
-							if pump < 50 {
-								pump = 70
-							}
-						} else {
-							if pump < 20 {
-								pump = 30
-							}
-						}
-						if pump > 100 {
-							pump = 100
-						}
-						if fans > 100 {
-							fans = 100
-						}
-
-						cp := fmt.Sprintf("%s-%d-%f", device.Profile, device.ChannelId, temp)
-						if ok := tmp[device.ChannelId]; ok != cp {
-							tmp[device.ChannelId] = cp
-							if device.ContainsPump {
-								channelSpeeds[device.ChannelId] = byte(pump)
-							} else {
-								channelSpeeds[device.ChannelId] = byte(fans)
-							}
-							if !d.setSpeed(channelSpeeds, 0) {
-								// Not applied, try again on the next tick
-								delete(tmp, device.ChannelId)
-							}
-						}
-
-						if d.Debug {
-							logger.Log(logger.Fields{"serial": d.Serial, "pump": pump, "fans": fans, "temp": temp, "device": device.Name, "zeroRpm": profiles.ZeroRpm}).Info("updateDeviceSpeed()")
-						}
-					} else {
-						for i := 0; i < len(profiles.Profiles); i++ {
-							profile := profiles.Profiles[i]
-							minimum := profile.Min + 0.1
-							if common.InBetween(temp, minimum, profile.Max) {
-								cp := fmt.Sprintf("%s-%d-%d-%d-%d", device.Profile, device.ChannelId, profile.Id, profile.Fans, profile.Pump)
-								if ok := tmp[device.ChannelId]; ok != cp {
-									tmp[device.ChannelId] = cp
-
-									// Validation
-									if profile.Mode < 0 || profile.Mode > 1 {
-										profile.Mode = 0
-									}
-
-									if profile.Fans < 20 && !profiles.ZeroRpm {
-										profile.Fans = 20
-									}
-
-									if profile.Pump < 50 {
-										profile.Pump = 50
-									}
-
-									if profile.Pump > 100 {
-										profile.Pump = 100
-									}
-
-									if device.ContainsPump {
-										channelSpeeds[device.ChannelId] = byte(profile.Pump)
-									} else {
-										channelSpeeds[device.ChannelId] = byte(profile.Fans)
-									}
-									if !d.setSpeed(channelSpeeds, 0) {
-										// Not applied, try again on the next tick
-										delete(tmp, device.ChannelId)
-									}
-								}
-							}
-						}
-					}
-				}
+				d.coolingTick(state, config.GetConfig().GraphProfiles)
 			case <-d.speedRefreshChan:
 				d.timerSpeed.Stop()
 				return
 			}
 		}
 	}()
+}
+
+// coolingTickState is what the speed loop keeps between ticks
+type coolingTickState struct {
+	tmp    map[int]string
+	speeds map[int]byte
+}
+
+// newCoolingTickState will return the speed loop state at start
+func (d *Device) newCoolingTickState() *coolingTickState {
+	state := &coolingTickState{
+		tmp:    make(map[int]string),
+		speeds: map[int]byte{},
+	}
+
+	for _, device := range d.Devices {
+		if device.IsTemperatureProbe {
+			continue
+		}
+		state.speeds[device.ChannelId] = byte(defaultSpeedValue)
+	}
+	return state
+}
+
+// coolingTick will run one pass of the speed loop over every fan channel
+func (d *Device) coolingTick(state *coolingTickState, graph bool) {
+	var temp float32 = 0
+	for _, device := range d.Devices {
+		if device.HasTemps {
+			continue // Temperature probes
+		}
+
+		profiles := temperatures.GetTemperatureProfile(device.Profile)
+		if profiles == nil {
+			profiles = temperatures.GetTemperatureProfile("Normal")
+		}
+
+		switch profiles.Sensor {
+		case temperatures.SensorTypeGPU:
+			{
+				temp = temperatures.GetNVIDIAGpuTemperature(0)
+				if temp == 0 {
+					temp = temperatures.GetAMDGpuTemperature()
+					if temp == 0 {
+						if d.Debug {
+							logger.Log(logger.Fields{"temperature": temp}).Warn("Unable to get sensor temperature. Going to fallback to CPU")
+						}
+						temp = temperatures.GetCpuTemperature()
+					}
+				}
+			}
+		case temperatures.SensorTypeCPU:
+			{
+				temp = temperatures.GetCpuTemperature()
+				if temp == 0 {
+					if d.Debug {
+						logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get CPU temperature.")
+					}
+				}
+			}
+		case temperatures.SensorTypeStorage:
+			{
+				temp = temperatures.GetStorageTemperature(profiles.Device)
+				if temp == 0 {
+					if d.Debug {
+						logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get storage temperature.")
+					}
+				}
+			}
+		case temperatures.SensorTypeTemperatureProbe:
+			{
+				if strings.HasPrefix(profiles.Device, i2cPrefix) {
+					temp = temperatures.GetMemoryTemperature(profiles.ChannelId)
+				} else {
+					temp = d.getTemperatureProbeTemperature(profiles.ChannelId)
+				}
+
+				if temp == 0 {
+					if d.Debug {
+						logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "channelId": profiles.ChannelId}).Warn("Unable to get probe temperature.")
+					}
+				}
+			}
+		case temperatures.SensorTypeCpuGpu:
+			{
+				cpuTemp := temperatures.GetCpuTemperature()
+				gpuTemp := temperatures.GetNVIDIAGpuTemperature(0)
+				if gpuTemp == 0 {
+					gpuTemp = temperatures.GetAMDGpuTemperature()
+				}
+
+				if gpuTemp == 0 {
+					if d.Debug {
+						logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "channelId": profiles.ChannelId, "cpu": cpuTemp, "gpu": gpuTemp}).Warn("Unable to get GPU temperature. Setting to 50")
+					}
+					gpuTemp = 50
+				}
+
+				temp = float32(math.Max(float64(cpuTemp), float64(gpuTemp)))
+				if temp == 0 {
+					if d.Debug {
+						logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "channelId": profiles.ChannelId, "cpu": cpuTemp, "gpu": gpuTemp}).Warn("Unable to get maximum temperature value out of 2 numbers.")
+					}
+				}
+			}
+		case temperatures.SensorTypeExternalHwMon:
+			{
+				temp = temperatures.GetHwMonTemperature(profiles.Device)
+				if temp == 0 {
+					if d.Debug {
+						logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get hwmon temperature.")
+					}
+				}
+			}
+		case temperatures.SensorTypeExternalExecutable:
+			{
+				temp = temperatures.GetExternalBinaryTemperature(profiles.Device)
+				if temp == 0 {
+					logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "binary": profiles.Device}).Warn("Unable to get temperature from binary.")
+				}
+			}
+		case temperatures.SensorTypeMultiGPU:
+			{
+				temp = temperatures.GetGpuTemperatureIndex(int(profiles.GPUIndex))
+				if temp == 0 {
+					if d.Debug {
+						logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get hwmon temperature.")
+					}
+				}
+			}
+		case temperatures.SensorTypeGlobalTemperature:
+			{
+				temp = stats.GetDeviceTemperature(profiles.Device, profiles.ChannelId)
+				if temp == 0 {
+					if d.Debug {
+						logger.Log(logger.Fields{"temperature": temp, "serial": d.Serial, "hwmonDeviceId": profiles.Device}).Warn("Unable to get hwmon temperature.")
+					}
+				}
+			}
+		case temperatures.SensorTypeMultiGPUs:
+			{
+				maxGpuTemp := float32(0)
+
+				for _, index := range config.GetConfig().NvidiaGpuIndex {
+					gpuTemp := temperatures.GetNVIDIAGpuTemperature(index)
+					if gpuTemp == 0 {
+						if d.Debug {
+							logger.Log(logger.Fields{
+								"temperature": gpuTemp,
+								"serial":      d.Serial,
+								"channelId":   profiles.ChannelId,
+								"gpuIndex":    index,
+							}).Warn("Unable to get GPU temperature. Setting to 50")
+						}
+						gpuTemp = 50
+					}
+
+					if gpuTemp > maxGpuTemp {
+						maxGpuTemp = gpuTemp
+					}
+				}
+				temp = maxGpuTemp
+			}
+		}
+
+		// All temps failed, default to 50
+		if temp == 0 {
+			temp = 50
+		}
+
+		if graph {
+			pumpValue := temperatures.Interpolate(profiles.Points[0], temp)
+			fansValue := temperatures.Interpolate(profiles.Points[1], temp)
+
+			pump := int(math.Round(float64(pumpValue)))
+			fans := int(math.Round(float64(fansValue)))
+
+			// Failsafe
+			if fans < 20 && !profiles.ZeroRpm {
+				fans = 20
+			}
+
+			if device.ContainsPump {
+				if pump < 50 {
+					pump = 70
+				}
+			} else {
+				if pump < 20 {
+					pump = 30
+				}
+			}
+			if pump > 100 {
+				pump = 100
+			}
+			if fans > 100 {
+				fans = 100
+			}
+
+			cp := fmt.Sprintf("%s-%d-%f", device.Profile, device.ChannelId, temp)
+			if ok := state.tmp[device.ChannelId]; ok != cp {
+				state.tmp[device.ChannelId] = cp
+				if device.ContainsPump {
+					state.speeds[device.ChannelId] = byte(pump)
+				} else {
+					state.speeds[device.ChannelId] = byte(fans)
+				}
+				if !d.setSpeed(state.speeds, 0) {
+					// Not applied, try again on the next tick
+					delete(state.tmp, device.ChannelId)
+				}
+			}
+
+			if d.Debug {
+				logger.Log(logger.Fields{"serial": d.Serial, "pump": pump, "fans": fans, "temp": temp, "device": device.Name, "zeroRpm": profiles.ZeroRpm}).Info("updateDeviceSpeed()")
+			}
+		} else {
+			for i := 0; i < len(profiles.Profiles); i++ {
+				profile := profiles.Profiles[i]
+				minimum := profile.Min + 0.1
+				if common.InBetween(temp, minimum, profile.Max) {
+					cp := fmt.Sprintf("%s-%d-%d-%d-%d", device.Profile, device.ChannelId, profile.Id, profile.Fans, profile.Pump)
+					if ok := state.tmp[device.ChannelId]; ok != cp {
+						state.tmp[device.ChannelId] = cp
+
+						// Validation
+						if profile.Mode < 0 || profile.Mode > 1 {
+							profile.Mode = 0
+						}
+
+						if profile.Fans < 20 && !profiles.ZeroRpm {
+							profile.Fans = 20
+						}
+
+						if profile.Pump < 50 {
+							profile.Pump = 50
+						}
+
+						if profile.Pump > 100 {
+							profile.Pump = 100
+						}
+
+						if device.ContainsPump {
+							state.speeds[device.ChannelId] = byte(profile.Pump)
+						} else {
+							state.speeds[device.ChannelId] = byte(profile.Fans)
+						}
+						if !d.setSpeed(state.speeds, 0) {
+							// Not applied, try again on the next tick
+							delete(state.tmp, device.ChannelId)
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 // UpdateDeviceSpeed will update device channel speed.

@@ -5,6 +5,7 @@ import (
 	"OpenLinkHub/src/config"
 	"OpenLinkHub/src/logger"
 	"OpenLinkHub/src/stats"
+	"OpenLinkHub/src/temperatures"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -28,8 +29,8 @@ const (
 var errUSB = errors.New("usb transfer failed")
 
 // TestMain prepares what the driver expects from the running service: a
-// config file in the working directory and an initialised logger. Both are
-// created in a throw-away directory.
+// config file in the working directory, an initialised logger and the
+// temperature profiles. All are created in a throw-away directory.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "cduo-test")
 	if err != nil {
@@ -42,6 +43,11 @@ func TestMain(m *testing.M) {
 	}
 	config.Init()
 	logger.Init()
+	if err = os.MkdirAll(filepath.Join(dir, "database", "temperatures"), 0o755); err != nil {
+		fmt.Println("unable to create temperature profile directory:", err)
+		os.Exit(1)
+	}
+	temperatures.Init()
 
 	code := m.Run()
 	_ = os.RemoveAll(dir)
