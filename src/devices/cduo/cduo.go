@@ -1244,6 +1244,12 @@ func (d *Device) getDeviceData() {
 		currentSensor := sensorData[s : s+2]
 		status := channels[6:][i]
 		if status == 0x03 {
+			if _, ok := d.Devices[m]; !ok {
+				// Fan appeared after startup
+				d.addDevice(m, d.newFan(i))
+				d.setSpeed(map[int]byte{m: byte(defaultSpeedValue)}, 0)
+				logger.Log(logger.Fields{"serial": d.Serial, "channelId": m}).Info("Fan detected after startup")
+			}
 			if _, ok := d.Devices[m]; ok {
 				rpm := int16(binary.LittleEndian.Uint16(currentSensor))
 				if rpm > 0 {
@@ -1278,6 +1284,12 @@ func (d *Device) getDeviceData() {
 		currentSensor := sensorData[s : s+3]
 		status := currentSensor[0]
 		if status == 0x00 {
+			if _, ok := d.Devices[m]; !ok {
+				// Probe appeared after startup
+				d.addDevice(m, d.newProbe(i, m))
+				d.getTemperatureProbe()
+				logger.Log(logger.Fields{"serial": d.Serial, "channelId": m}).Info("Temperature probe detected after startup")
+			}
 			if _, ok := d.Devices[m]; ok {
 				temp := float32(int16(binary.LittleEndian.Uint16(currentSensor[1:3]))) / 10.0
 				if temp > 0 {
@@ -2088,6 +2100,97 @@ func (d *Device) getRgbDevices() {
 	d.RgbDevices = devices
 }
 
+// newFan will build a device object for a fan connected to the given port
+func (d *Device) newFan(i int) *Devices {
+	// Get a persistent speed profile. Fallback to Normal is anything fails
+	speedProfile := "Normal"
+	label := "Set Label"
+	if d.DeviceProfile != nil {
+		// Profile is set
+		if sp, ok := d.DeviceProfile.SpeedProfiles[i]; ok {
+			// Profile device channel exists
+			if temperatures.GetTemperatureProfile(sp) != nil { // Speed profile exists in configuration
+				// Speed profile exists in configuration
+				speedProfile = sp
+			} else {
+				logger.Log(logger.Fields{"serial": d.Serial, "profile": sp}).Warn("Tried to apply non-existing profile")
+			}
+		} else {
+			logger.Log(logger.Fields{"serial": d.Serial, "profile": sp}).Warn("Tried to apply non-existing channel")
+		}
+
+		// Device label
+		if lb, ok := d.DeviceProfile.Labels[i]; ok {
+			if len(lb) > 0 {
+				label = lb
+			}
+		}
+	} else {
+		logger.Log(logger.Fields{"serial": d.Serial}).Warn("DeviceProfile is not set, probably first startup")
+	}
+
+	device := &Devices{
+		ChannelId:   i,
+		DeviceId:    fmt.Sprintf("%s-%v", "Fan", i),
+		Name:        fmt.Sprintf("Fan Channel %d", i+1),
+		Rpm:         0,
+		Temperature: 0,
+		Description: "Fan",
+		HubId:       d.Serial,
+		Profile:     speedProfile,
+		HasSpeed:    true,
+		HasTemps:    false,
+		Label:       label,
+		CellSize:    4,
+	}
+	if label == "Pump" {
+		device.ContainsPump = true
+	}
+	return device
+}
+
+// newProbe will build a device object for a temperature probe on the given
+// port, registered as channel m
+func (d *Device) newProbe(i, m int) *Devices {
+	label := "Set Label"
+	if d.DeviceProfile != nil {
+		// Device label
+		if lb, ok := d.DeviceProfile.Labels[m]; ok {
+			if len(lb) > 0 {
+				label = lb
+			}
+		}
+	}
+
+	// Build device object
+	device := &Devices{
+		ChannelId:          m,
+		DeviceId:           fmt.Sprintf("%s-%v", "Probe", i),
+		Name:               fmt.Sprintf("Temperature Probe %d", i+1),
+		Rpm:                0,
+		Temperature:        0,
+		Description:        "Probe",
+		HubId:              d.Serial,
+		HasSpeed:           false,
+		HasTemps:           true,
+		IsTemperatureProbe: true,
+		Label:              label,
+	}
+	return device
+}
+
+// addDevice will register a device found after startup. Other goroutines
+// iterate over the current map, so the new entry goes into a copy that then
+// replaces it.
+func (d *Device) addDevice(channelId int, device *Devices) {
+	devices := make(map[int]*Devices, len(d.Devices)+1)
+	for key, value := range d.Devices {
+		devices[key] = value
+	}
+	devices[channelId] = device
+	d.Devices = devices
+}
+
 // getDevices will fetch all devices connected to a hub
 func (d *Device) getDevices() int {
 	var devices = make(map[int]*Devices)
@@ -2116,51 +2219,7 @@ func (d *Device) getDevices() int {
 			logger.Log(logger.Fields{"serial": d.Serial, "port": i, "status": status}).Info("getDevices() - Port Status")
 		}
 		if status == 0x03 {
-			// Get a persistent speed profile. Fallback to Normal is anything fails
-			speedProfile := "Normal"
-			label := "Set Label"
-			if d.DeviceProfile != nil {
-				// Profile is set
-				if sp, ok := d.DeviceProfile.SpeedProfiles[i]; ok {
-					// Profile device channel exists
-					if temperatures.GetTemperatureProfile(sp) != nil { // Speed profile exists in configuration
-						// Speed profile exists in configuration
-						speedProfile = sp
-					} else {
-						logger.Log(logger.Fields{"serial": d.Serial, "profile": sp}).Warn("Tried to apply non-existing profile")
-					}
-				} else {
-					logger.Log(logger.Fields{"serial": d.Serial, "profile": sp}).Warn("Tried to apply non-existing channel")
-				}
-
-				// Device label
-				if lb, ok := d.DeviceProfile.Labels[i]; ok {
-					if len(lb) > 0 {
-						label = lb
-					}
-				}
-			} else {
-				logger.Log(logger.Fields{"serial": d.Serial}).Warn("DeviceProfile is not set, probably first startup")
-			}
-
-			device := &Devices{
-				ChannelId:   i,
-				DeviceId:    fmt.Sprintf("%s-%v", "Fan", i),
-				Name:        fmt.Sprintf("Fan Channel %d", i+1),
-				Rpm:         0,
-				Temperature: 0,
-				Description: "Fan",
-				HubId:       d.Serial,
-				Profile:     speedProfile,
-				HasSpeed:    true,
-				HasTemps:    false,
-				Label:       label,
-				CellSize:    4,
-			}
-			if label == "Pump" {
-				device.ContainsPump = true
-			}
-			devices[m] = device
+			devices[m] = d.newFan(i)
 		}
 		m++
 	}
@@ -2179,33 +2238,9 @@ func (d *Device) getDevices() int {
 		if s+3 > len(sensorData) {
 			break
 		}
-		label := "Set Label"
 		status := sensorData[s : s+3][0]
 		if status == 0x00 {
-			if d.DeviceProfile != nil {
-				// Device label
-				if lb, ok := d.DeviceProfile.Labels[m]; ok {
-					if len(lb) > 0 {
-						label = lb
-					}
-				}
-			}
-
-			// Build device object
-			device := &Devices{
-				ChannelId:          m,
-				DeviceId:           fmt.Sprintf("%s-%v", "Probe", i),
-				Name:               fmt.Sprintf("Temperature Probe %d", i+1),
-				Rpm:                0,
-				Temperature:        0,
-				Description:        "Probe",
-				HubId:              d.Serial,
-				HasSpeed:           false,
-				HasTemps:           true,
-				IsTemperatureProbe: true,
-				Label:              label,
-			}
-			devices[m] = device
+			devices[m] = d.newProbe(i, m)
 		}
 		m++
 	}

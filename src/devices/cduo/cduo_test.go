@@ -480,3 +480,131 @@ func TestSaveDeviceProfile_DetectedChannelOverridesSaved(t *testing.T) {
 		t.Errorf("label of absent channel 1 = %q, want \"Second fan\"", got)
 	}
 }
+
+func TestGetDeviceData_LateFan(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	d.DeviceProfile = &DeviceProfile{Labels: map[int]string{0: "Stand fan"}}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+	if _, ok := d.Devices[0]; ok {
+		t.Fatal("fan registered at startup although its port did not report a tach")
+	}
+
+	// The tach signal shows up after startup
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDeviceData()
+
+	fan, ok := d.Devices[0]
+	if !ok {
+		t.Fatalf("late fan not registered as channel 0: %v", d.Devices)
+	}
+	if !fan.HasSpeed || fan.ChannelId != 0 || fan.Label != "Stand fan" {
+		t.Errorf("channel 0 = %+v, want a fan with channelId 0 and the saved label", fan)
+	}
+	if fan.Rpm != 900 {
+		t.Errorf("late fan rpm = %d, want 900", fan.Rpm)
+	}
+	if len(hub.speedWrites) != 1 {
+		t.Fatalf("speed writes = %d, want 1 default speed for the new fan", len(hub.speedWrites))
+	}
+	speeds := speedsOf(t, hub.speedWrites[0])
+	if len(speeds) != 1 || speeds[0] != byte(defaultSpeedValue) {
+		t.Errorf("speeds = %v, want only channel 0 at %d", speeds, defaultSpeedValue)
+	}
+
+	// Already known, so no second default speed
+	d.getDeviceData()
+	if len(hub.speedWrites) != 1 {
+		t.Errorf("speed writes = %d after a second poll, want 1", len(hub.speedWrites))
+	}
+}
+
+func TestGetDeviceData_LateProbe(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+	d.getTemperatureProbe()
+	if _, ok := d.Devices[2]; ok {
+		t.Fatal("probe registered at startup although it was missing")
+	}
+
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDeviceData()
+
+	probe, ok := d.Devices[2]
+	if !ok {
+		t.Fatalf("late probe not registered as channel 2: %v", d.Devices)
+	}
+	if !probe.IsTemperatureProbe || probe.ChannelId != 2 {
+		t.Errorf("channel 2 = %+v, want a probe with channelId 2", probe)
+	}
+	if probe.Temperature != float32(31.7) {
+		t.Errorf("late probe temperature = %v, want 31.7", probe.Temperature)
+	}
+	probes := d.GetTemperatureProbes()
+	if probes == nil || len(*probes) != 1 || (*probes)[0].ChannelId != 2 {
+		t.Errorf("temperature probe list = %v, want channel 2", probes)
+	}
+	if len(hub.speedWrites) != 0 {
+		t.Errorf("speed writes = %d, want 0 for a probe", len(hub.speedWrites))
+	}
+}
+
+func TestGetDeviceData_UnusedPortIgnored(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+
+	for i := 0; i < 3; i++ {
+		d.getDeviceData()
+	}
+
+	if len(d.Devices) != 2 {
+		t.Errorf("channels = %d, want 2", len(d.Devices))
+	}
+	if _, ok := d.Devices[1]; ok {
+		t.Error("unused fan port 2 got a channel")
+	}
+	if _, ok := d.Devices[3]; ok {
+		t.Error("unused probe port 2 got a channel")
+	}
+}
+
+func TestGetDeviceData_DiscoveryDoesNotMutateOldMap(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+	before := d.Devices
+
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDeviceData()
+
+	if len(before) != 1 {
+		t.Errorf("map held from before discovery has %d channels, want 1", len(before))
+	}
+	if len(d.Devices) != 2 {
+		t.Errorf("channels = %d, want 2", len(d.Devices))
+	}
+	if before[2] != d.Devices[2] {
+		t.Error("existing channel was replaced instead of carried over")
+	}
+}
+
+func TestGetDeviceData_DiscoversAfterFailedStartupRead(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	hub.readErr = errUSB
+	d.getDevices()
+
+	hub.readErr = nil
+	d.getDeviceData()
+
+	if _, ok := d.Devices[0]; !ok {
+		t.Errorf("fan not registered as channel 0 after recovery: %v", d.Devices)
+	}
+	if _, ok := d.Devices[2]; !ok {
+		t.Errorf("probe not registered as channel 2 after recovery: %v", d.Devices)
+	}
+}
