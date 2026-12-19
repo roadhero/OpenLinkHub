@@ -41,8 +41,8 @@ type coolingChannel struct {
 type coolingDecision struct {
 	duty     byte    // duty to request, in percent
 	state    string  // coolingStateOk or coolingStateProbeUnavailable
-	temp     float32 // temperature the duty was derived from, 0 while in fallback
-	fallback bool    // duty is the fallback duty, not the curve
+	temp     float32 // effective temperature of the sample, 0 without a valid one
+	fallback bool    // probe fault: duty is at least the fallback duty
 	write    bool    // duty has to be sent to the device on this tick
 }
 
@@ -76,8 +76,9 @@ func coolingSampleValid(now, lastValid time.Time, temp float32, maxAge time.Dura
 // resolve will take one temperature sample and return the effective
 // temperature and whether the channel is in probe fault. An invalid sample
 // enters the fault at once, the fault is left only after coolingRecoverAfter
-// of continuously valid samples. Hysteresis starts over from the first sample
-// after a fault.
+// of continuously valid samples. Hysteresis starts over from the first valid
+// sample after an invalid one, so the effective temperature is live again
+// while the fault is still held.
 func (c *coolingChannel) resolve(now time.Time, temp float32, valid bool, h float32) (float32, bool) {
 	if !valid {
 		c.fault = true
@@ -86,22 +87,22 @@ func (c *coolingChannel) resolve(now time.Time, temp float32, valid bool, h floa
 		return 0, true
 	}
 
-	if c.fault {
-		if c.validSince.IsZero() {
-			c.validSince = now
-		}
-		if now.Sub(c.validSince) < coolingRecoverAfter {
-			return 0, true
-		}
-		c.fault = false
-		c.validSince = time.Time{}
-	}
-
 	if c.seeded {
 		c.eff = applyHysteresis(c.eff, temp, h)
 	} else {
 		c.eff = temp
 		c.seeded = true
+	}
+
+	if c.fault {
+		if c.validSince.IsZero() {
+			c.validSince = now
+		}
+		if now.Sub(c.validSince) < coolingRecoverAfter {
+			return c.eff, true
+		}
+		c.fault = false
+		c.validSince = time.Time{}
 	}
 	return c.eff, false
 }
@@ -197,7 +198,16 @@ func (c *coolingChannel) wrote(duty byte, now time.Time) {
 // decide will run one tick for a channel. prev is the duty requested on the
 // previous tick. The caller sends the duty when write is set and calls wrote
 // only when the device confirmed it.
+//
+// A profile with a fallback speed holds the probe fault for
+// coolingRecoverAfter after the probe returns. During that hold a valid
+// sample can only raise the duty above the fallback, never lower it. A
+// profile without a fallback speed does not hold: it follows the curve again
+// on the first valid sample, as the speed loop always did.
 func (c *coolingChannel) decide(now time.Time, p *temperatures.TemperatureProfileData, graph, pump bool, temp float32, valid bool, prev byte) coolingDecision {
+	if p.FallbackFans == 0 {
+		c.fault = false
+	}
 	eff, fault := c.resolve(now, temp, valid, p.Hysteresis)
 
 	decision := coolingDecision{state: coolingStateOk, temp: eff}
@@ -205,6 +215,11 @@ func (c *coolingChannel) decide(now time.Time, p *temperatures.TemperatureProfil
 		decision.state = coolingStateProbeUnavailable
 		decision.fallback = true
 		decision.duty = coolingFallbackDuty(p, graph, pump, prev)
+		if valid {
+			if live := curveDuty(p, graph, pump, eff, decision.duty); live > decision.duty {
+				decision.duty = live
+			}
+		}
 	} else {
 		decision.duty = curveDuty(p, graph, pump, eff, prev)
 	}

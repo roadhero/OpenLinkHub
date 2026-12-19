@@ -31,6 +31,35 @@ func coolingProbeProfile() temperatures.TemperatureProfileData {
 	return profile
 }
 
+// coolingHotProbeProfile is bound to the first probe like coolingProbeProfile,
+// with a curve that keeps rising past the assumed 50 degrees
+func coolingHotProbeProfile() temperatures.TemperatureProfileData {
+	profile := *coolingHotGraphProfile()
+	profile.Profiles = coolingHotStepProfile().Profiles
+	profile.Device = testSerial
+	profile.ChannelId = coolingTestProbeChannel
+	return profile
+}
+
+// newCoolingHotFaultedDevice returns a one-fan device on the hot curve whose
+// probe read 70 degrees and then went stale
+func newCoolingHotFaultedDevice(t *testing.T, profile temperatures.TemperatureProfileData, graph bool) (*Device, *fakeHID, *fakeClock, *coolingTickState) {
+	t.Helper()
+	coolingUseProfile(t, "CoolHot", profile)
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolHot"
+	state := newCoolingTickState()
+
+	hub.probes[0].tenths = 700
+	coolingTickAfter(d, clock, state, graph, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
+
+	hub.probes[0].status = probeMissing
+	coolingTickAfter(d, clock, state, graph, 3*time.Second)
+	coolingTickAfter(d, clock, state, graph, 3*time.Second)
+	return d, hub, clock, state
+}
+
 // coolingMemoryProfile is the same curve bound to a memory sensor, which the
 // speed loop reads without any validity information
 func coolingMemoryProfile(t *testing.T) temperatures.TemperatureProfileData {
@@ -587,4 +616,33 @@ func TestCoolingTick_HighReadingWithFallbackGoesToFallback(t *testing.T) {
 		t.Fatalf("fan duty at 105 degrees = %d, want the fallback speed 90", got)
 	}
 	coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
+}
+
+func TestCoolingTick_RecoveryHoldFollowsHotProbe(t *testing.T) {
+	profile := coolingHotProbeProfile()
+	profile.FallbackFans = 40
+	d, hub, clock, state := newCoolingHotFaultedDevice(t, profile, true)
+	coolingExpectChannel(t, d, 0, 40, coolingStateProbeUnavailable, 40)
+
+	// The probe is back at 70 degrees: the fan must not sit at 40 % for 15 s
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 700}
+	for i := 0; i < 5; i++ {
+		coolingTickAfter(d, clock, state, true, 3*time.Second)
+		coolingExpectChannel(t, d, 0, 100, coolingStateProbeUnavailable, 100)
+	}
+	if got := coolingLastSpeed(t, hub, 0); got != 100 {
+		t.Fatalf("fan duty written during the hold = %d, want 100", got)
+	}
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
+}
+
+func TestCoolingTick_NoFallbackRecoversOnFirstValidSample(t *testing.T) {
+	d, hub, clock, state := newCoolingHotFaultedDevice(t, coolingHotProbeProfile(), true)
+	coolingExpectChannel(t, d, 0, 40, coolingStateProbeUnavailable, 40)
+
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 700}
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
 }

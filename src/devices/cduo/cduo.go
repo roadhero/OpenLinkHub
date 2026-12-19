@@ -204,7 +204,7 @@ type Devices struct {
 	lastValid          time.Time
 	dutyAt             time.Time
 	CoolingState       string  `json:"coolingState"` // ok, probe_unavailable or manual; empty for probes and before the first speed loop pass
-	CoolingTemp        float32 `json:"coolingTemp"`  // Temperature the requested speed was derived from, 0 while on the fallback speed
+	CoolingTemp        float32 `json:"coolingTemp"`  // Temperature the requested speed was derived from, 0 without a valid reading
 	fallbackDuty       int
 }
 

@@ -37,6 +37,30 @@ func coolingStepProfile() *temperatures.TemperatureProfileData {
 	}
 }
 
+// coolingHotGraphProfile is a curve that keeps rising past the 50 degrees the
+// speed loop assumes without a reading: 40 % there, 100 % at 70 degrees.
+func coolingHotGraphProfile() *temperatures.TemperatureProfileData {
+	return &temperatures.TemperatureProfileData{
+		Sensor: temperatures.SensorTypeTemperatureProbe,
+		Points: map[uint8][]temperatures.Point{
+			0: {{X: 0, Y: 50}, {X: 50, Y: 60}, {X: 70, Y: 100}},
+			1: {{X: 0, Y: 30}, {X: 50, Y: 40}, {X: 70, Y: 100}},
+		},
+	}
+}
+
+// coolingHotStepProfile is the step counterpart: 40 % at 50 degrees, 100 % above 60.
+func coolingHotStepProfile() *temperatures.TemperatureProfileData {
+	return &temperatures.TemperatureProfileData{
+		Sensor: temperatures.SensorTypeTemperatureProbe,
+		Profiles: []temperatures.TemperatureProfile{
+			{Id: 1, Min: 0, Max: 45, Fans: 30, Pump: 50},
+			{Id: 2, Min: 45, Max: 60, Fans: 40, Pump: 60},
+			{Id: 3, Min: 60, Max: 90, Fans: 100, Pump: 100},
+		},
+	}
+}
+
 // coolingLoop drives one channel the way the speed loop does: one decision and
 // at most one write attempt per tick, with wrote() only after a confirmed write.
 type coolingLoop struct {
@@ -377,12 +401,14 @@ func TestCoolingFallbackDuty_Bounds(t *testing.T) {
 	}
 }
 
-func TestCoolingProbeFlapping_StaysInFallbackSingleWrite(t *testing.T) {
-	profile := coolingGraphProfile()
-	profile.FallbackFans = 100
+func TestCoolingProbeFlapping_HoldsStateAndNeverDropsBelowCurve(t *testing.T) {
+	profile := coolingHotGraphProfile()
+	profile.FallbackFans = 40
 	loop := newCoolingLoop(profile, true)
 
-	// Starts invalid, then alternates valid and invalid; no valid run reaches 15 s.
+	// Starts invalid, then alternates valid and invalid; no valid run reaches
+	// 15 s, so the state never clears. A cool reading stays on the fallback
+	// duty without another write.
 	for i := 0; i < 9; i++ {
 		valid := i%2 == 1
 		temp := float32(0)
@@ -390,12 +416,88 @@ func TestCoolingProbeFlapping_StaysInFallbackSingleWrite(t *testing.T) {
 			temp = 33
 		}
 		decision := loop.tick(coolingAt(i*coolingTestTick), temp, valid)
-		if decision.state != coolingStateProbeUnavailable || decision.duty != 100 {
-			t.Fatalf("tick %d = %+v, want probe_unavailable at duty 100", i, decision)
+		if decision.state != coolingStateProbeUnavailable || !decision.fallback || decision.duty != 40 {
+			t.Fatalf("cool tick %d = %+v, want probe_unavailable at duty 40", i, decision)
 		}
 	}
-	if len(loop.writes) != 1 || loop.writes[0] != 100 {
-		t.Fatalf("writes = %v, want a single write of 100", loop.writes)
+	if len(loop.writes) != 1 || loop.writes[0] != 40 {
+		t.Fatalf("writes = %v, want a single write of 40", loop.writes)
+	}
+
+	// The same dropouts with a hot probe: every valid sample gets the curve
+	// duty, every gap the fallback duty, and the state still does not clear.
+	for i := 9; i < 18; i++ {
+		valid := i%2 == 1
+		temp := float32(0)
+		want := byte(40)
+		if valid {
+			temp = 70
+			want = 100
+		}
+		decision := loop.tick(coolingAt(i*coolingTestTick), temp, valid)
+		if decision.state != coolingStateProbeUnavailable || decision.duty != want {
+			t.Fatalf("hot tick %d = %+v, want probe_unavailable at duty %d", i, decision, want)
+		}
+	}
+}
+
+func TestCoolingRecoveryHold_NeverBelowCurve(t *testing.T) {
+	profile := coolingHotGraphProfile()
+	profile.FallbackFans = 40
+	loop := newCoolingLoop(profile, true)
+
+	if decision := loop.tick(coolingAt(0), 70, true); decision.duty != 100 || decision.state != coolingStateOk {
+		t.Fatalf("hot tick = %+v, want ok at duty 100", decision)
+	}
+	if decision := loop.tick(coolingAt(3), 0, false); decision.duty != 40 || decision.state != coolingStateProbeUnavailable {
+		t.Fatalf("gap tick = %+v, want probe_unavailable at duty 40", decision)
+	}
+
+	// The probe is back and still hot: the hold must not keep the fan at 40 %
+	for _, second := range []int{6, 9, 12, 15, 18} {
+		decision := loop.tick(coolingAt(second), 70, true)
+		if decision.duty != 100 {
+			t.Fatalf("t=%ds duty = %d with the probe valid at 70 degrees, want 100", second, decision.duty)
+		}
+		if decision.state != coolingStateProbeUnavailable || !decision.fallback {
+			t.Fatalf("t=%ds = %+v, want the fault still reported during the hold", second, decision)
+		}
+	}
+
+	decision := loop.tick(coolingAt(21), 70, true)
+	if decision.duty != 100 || decision.state != coolingStateOk || decision.fallback {
+		t.Fatalf("t=21s = %+v, want ok at duty 100", decision)
+	}
+}
+
+func TestCoolingRecoveryHold_StepProfileNeverBelowCurve(t *testing.T) {
+	profile := coolingHotStepProfile()
+	profile.FallbackFans = 40
+	loop := newCoolingLoop(profile, false)
+
+	loop.tick(coolingAt(0), 70, true)
+	loop.tick(coolingAt(3), 0, false)
+	if decision := loop.tick(coolingAt(6), 70, true); decision.duty != 100 || decision.state != coolingStateProbeUnavailable {
+		t.Fatalf("hold tick = %+v, want probe_unavailable at duty 100", decision)
+	}
+	// A temperature outside every step leaves the fallback duty in place
+	if decision := loop.tick(coolingAt(9), 95, true); decision.duty != 40 {
+		t.Fatalf("hold tick outside the steps: duty = %d, want the fallback duty 40", decision.duty)
+	}
+}
+
+func TestCoolingNoFallback_RecoversOnFirstValidSample(t *testing.T) {
+	loop := newCoolingLoop(coolingHotGraphProfile(), true)
+
+	loop.tick(coolingAt(0), 70, true)
+	decision := loop.tick(coolingAt(3), 0, false)
+	if decision.duty != 40 || decision.state != coolingStateProbeUnavailable || !decision.fallback {
+		t.Fatalf("gap tick = %+v, want probe_unavailable at the duty for 50 degrees (40)", decision)
+	}
+
+	decision = loop.tick(coolingAt(6), 70, true)
+	if decision.duty != 100 || decision.state != coolingStateOk || decision.fallback {
+		t.Fatalf("first valid tick = %+v, want ok at duty 100 with no hold", decision)
 	}
 }
 
