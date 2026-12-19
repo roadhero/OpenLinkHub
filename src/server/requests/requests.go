@@ -521,7 +521,7 @@ func ProcessNewTemperatureProfile(r *http.Request) *Payload {
 		}
 	}
 
-	if !temperatures.ValidCoolingOptions(req.Hysteresis, req.FallbackFans) {
+	if !temperatures.ValidCoolingOptions(sensor, req.Hysteresis, req.FallbackFans) {
 		return &Payload{
 			Message: language.GetValue("txtUnableToValidateRequest"),
 			Code:    http.StatusOK,

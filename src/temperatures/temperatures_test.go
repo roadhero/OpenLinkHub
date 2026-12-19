@@ -112,23 +112,28 @@ func TestProfileJSON_RoundTrip(t *testing.T) {
 func TestValidCoolingOptions(t *testing.T) {
 	tests := []struct {
 		name         string
+		sensor       uint8
 		hysteresis   float32
 		fallbackFans uint16
 		want         bool
 	}{
-		{name: "both omitted", hysteresis: 0, fallbackFans: 0, want: true},
-		{name: "typical", hysteresis: 2, fallbackFans: 100, want: true},
-		{name: "hysteresis upper bound", hysteresis: 10, fallbackFans: 0, want: true},
-		{name: "hysteresis above range", hysteresis: 10.5, fallbackFans: 0, want: false},
-		{name: "hysteresis negative", hysteresis: -0.5, fallbackFans: 0, want: false},
-		{name: "fallback lower bound", hysteresis: 0, fallbackFans: 20, want: true},
-		{name: "fallback below range", hysteresis: 0, fallbackFans: 19, want: false},
-		{name: "fallback above range", hysteresis: 0, fallbackFans: 101, want: false},
+		{name: "both omitted", sensor: SensorTypeTemperatureProbe, hysteresis: 0, fallbackFans: 0, want: true},
+		{name: "typical", sensor: SensorTypeTemperatureProbe, hysteresis: 2, fallbackFans: 100, want: true},
+		{name: "hysteresis upper bound", sensor: SensorTypeTemperatureProbe, hysteresis: 10, fallbackFans: 0, want: true},
+		{name: "hysteresis above range", sensor: SensorTypeTemperatureProbe, hysteresis: 10.5, fallbackFans: 0, want: false},
+		{name: "hysteresis negative", sensor: SensorTypeTemperatureProbe, hysteresis: -0.5, fallbackFans: 0, want: false},
+		{name: "fallback lower bound", sensor: SensorTypeTemperatureProbe, hysteresis: 0, fallbackFans: 20, want: true},
+		{name: "fallback below range", sensor: SensorTypeTemperatureProbe, hysteresis: 0, fallbackFans: 19, want: false},
+		{name: "fallback above range", sensor: SensorTypeTemperatureProbe, hysteresis: 0, fallbackFans: 101, want: false},
+		{name: "both omitted on a CPU profile", sensor: SensorTypeCPU, hysteresis: 0, fallbackFans: 0, want: true},
+		{name: "hysteresis on a CPU profile", sensor: SensorTypeCPU, hysteresis: 2, fallbackFans: 0, want: true},
+		{name: "fallback on a CPU profile", sensor: SensorTypeCPU, hysteresis: 0, fallbackFans: 100, want: false},
+		{name: "fallback on a global temperature profile", sensor: SensorTypeGlobalTemperature, hysteresis: 0, fallbackFans: 60, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := ValidCoolingOptions(tt.hysteresis, tt.fallbackFans); got != tt.want {
-				t.Fatalf("ValidCoolingOptions(%v, %d) = %v, want %v", tt.hysteresis, tt.fallbackFans, got, tt.want)
+			if got := ValidCoolingOptions(tt.sensor, tt.hysteresis, tt.fallbackFans); got != tt.want {
+				t.Fatalf("ValidCoolingOptions(%d, %v, %d) = %v, want %v", tt.sensor, tt.hysteresis, tt.fallbackFans, got, tt.want)
 			}
 		})
 	}

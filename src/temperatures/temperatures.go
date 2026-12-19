@@ -416,9 +416,13 @@ func GetMemoryTemperature(channelId int) float32 {
 	return 0
 }
 
-// ValidCoolingOptions will validate optional hysteresis (0-10 °C) and fallback fan speed (0 or 20-100 %)
-func ValidCoolingOptions(hysteresis float32, fallbackFans uint16) bool {
+// ValidCoolingOptions will validate optional hysteresis (0-10 °C) and fallback fan speed (0 or 20-100 %).
+// A fallback fan speed is only accepted for a temperature probe profile, the only sensor it applies to.
+func ValidCoolingOptions(sensor uint8, hysteresis float32, fallbackFans uint16) bool {
 	if hysteresis < 0 || hysteresis > 10 {
+		return false
+	}
+	if fallbackFans != 0 && sensor != SensorTypeTemperatureProbe {
 		return false
 	}
 	if fallbackFans != 0 && (fallbackFans < 20 || fallbackFans > 100) {
