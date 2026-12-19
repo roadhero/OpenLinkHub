@@ -304,22 +304,26 @@ func TestCoolingSampleValid(t *testing.T) {
 	now := coolingAt(100)
 	maxAge := 5 * time.Second
 	tests := []struct {
-		name      string
-		lastValid time.Time
-		temp      float32
-		want      bool
+		name        string
+		lastValid   time.Time
+		temp        float32
+		hasFallback bool
+		want        bool
 	}{
-		{name: "fresh and plausible", lastValid: coolingAt(99), temp: 31.7, want: true},
-		{name: "exactly at the stale interval", lastValid: coolingAt(95), temp: 31.7, want: true},
-		{name: "stale", lastValid: coolingAt(94), temp: 31.7, want: false},
-		{name: "never read", lastValid: time.Time{}, temp: 31.7, want: false},
-		{name: "zero temperature", lastValid: coolingAt(99), temp: 0, want: false},
-		{name: "negative temperature", lastValid: coolingAt(99), temp: -3, want: false},
-		{name: "implausibly hot", lastValid: coolingAt(99), temp: 100, want: false},
+		{name: "fresh and plausible", lastValid: coolingAt(99), temp: 31.7, hasFallback: true, want: true},
+		{name: "exactly at the stale interval", lastValid: coolingAt(95), temp: 31.7, hasFallback: true, want: true},
+		{name: "stale", lastValid: coolingAt(94), temp: 31.7, hasFallback: true, want: false},
+		{name: "never read", lastValid: time.Time{}, temp: 31.7, hasFallback: true, want: false},
+		{name: "zero temperature", lastValid: coolingAt(99), temp: 0, hasFallback: true, want: false},
+		{name: "negative temperature", lastValid: coolingAt(99), temp: -3, hasFallback: true, want: false},
+		{name: "implausibly hot", lastValid: coolingAt(99), temp: 100, hasFallback: true, want: false},
+		{name: "hot without a fallback speed", lastValid: coolingAt(99), temp: 100, want: true},
+		{name: "stale without a fallback speed", lastValid: coolingAt(94), temp: 31.7, want: false},
+		{name: "zero without a fallback speed", lastValid: coolingAt(99), temp: 0, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := coolingSampleValid(now, tt.lastValid, tt.temp, maxAge); got != tt.want {
+			if got := coolingSampleValid(now, tt.lastValid, tt.temp, maxAge, tt.hasFallback); got != tt.want {
 				t.Fatalf("coolingSampleValid = %v, want %v", got, tt.want)
 			}
 		})

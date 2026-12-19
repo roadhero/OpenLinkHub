@@ -2764,7 +2764,7 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 				if strings.HasPrefix(profiles.Device, i2cPrefix) {
 					temp = temperatures.GetMemoryTemperature(profiles.ChannelId)
 				} else {
-					temp, valid = d.coolingProbeSample(profiles.ChannelId, now)
+					temp, valid = d.coolingProbeSample(profiles.ChannelId, now, profiles.FallbackFans > 0)
 				}
 
 				if temp == 0 {

@@ -550,3 +550,41 @@ func TestCoolingTick_ProfileChangeStartsOver(t *testing.T) {
 		t.Fatalf("fan duty after the profile change = %d, want 35", got)
 	}
 }
+
+// Without a fallback speed the loop behaves as it always did: a reading of
+// 100 degrees or more is used as it is and runs the top of the curve.
+func TestCoolingTick_HighReadingWithoutFallbackFollowsCurve(t *testing.T) {
+	profile := coolingProbeProfile()
+	profile.Points[1] = []temperatures.Point{{X: 0, Y: 30}, {X: 50, Y: 40}, {X: 100, Y: 100}}
+	coolingUseProfile(t, "CoolHot", profile)
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolHot"
+	state := newCoolingTickState()
+
+	hub.probes[0].tenths = 1050
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+	if got := coolingLastSpeed(t, hub, 0); got != 100 {
+		t.Fatalf("fan duty at 105 degrees = %d, want the top of the curve 100", got)
+	}
+	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
+}
+
+// With a fallback speed configured the same reading is not trusted
+func TestCoolingTick_HighReadingWithFallbackGoesToFallback(t *testing.T) {
+	profile := coolingProbeProfile()
+	profile.Points[1] = []temperatures.Point{{X: 0, Y: 30}, {X: 50, Y: 40}, {X: 100, Y: 100}}
+	profile.FallbackFans = 90
+	coolingUseProfile(t, "CoolHot", profile)
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolHot"
+	state := newCoolingTickState()
+
+	hub.probes[0].tenths = 1050
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+	if got := coolingLastSpeed(t, hub, 0); got != 90 {
+		t.Fatalf("fan duty at 105 degrees = %d, want the fallback speed 90", got)
+	}
+	coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
+}

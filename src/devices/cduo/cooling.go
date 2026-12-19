@@ -59,12 +59,18 @@ func applyHysteresis(eff, temp, h float32) float32 {
 }
 
 // coolingSampleValid will report whether a probe reading can drive a curve:
-// read no longer than maxAge ago and inside the plausible range.
-func coolingSampleValid(now, lastValid time.Time, temp float32, maxAge time.Duration) bool {
+// read no longer than maxAge ago and above zero. A reading of 100 degrees or
+// more is rejected only when the profile has a fallback speed to go to.
+// Without one it is used as it is, since the alternative is the speed for an
+// assumed temperature, which cools less.
+func coolingSampleValid(now, lastValid time.Time, temp float32, maxAge time.Duration, hasFallback bool) bool {
 	if lastValid.IsZero() || now.Sub(lastValid) > maxAge {
 		return false
 	}
-	return temp > 0 && temp < 100
+	if temp <= 0 {
+		return false
+	}
+	return !hasFallback || temp < 100
 }
 
 // resolve will take one temperature sample and return the effective
@@ -208,8 +214,9 @@ func (c *coolingChannel) decide(now time.Time, p *temperatures.TemperatureProfil
 
 // coolingProbeSample will return the temperature of a probe channel of this
 // hub and whether it can drive a curve. A channel that does not exist or is
-// not a probe is not valid.
-func (d *Device) coolingProbeSample(channelId int, now time.Time) (float32, bool) {
+// not a probe is not valid. hasFallback tells whether the profile reading the
+// probe has a fallback speed configured.
+func (d *Device) coolingProbeSample(channelId int, now time.Time, hasFallback bool) (float32, bool) {
 	d.stateMu.RLock()
 	defer d.stateMu.RUnlock()
 
@@ -218,7 +225,7 @@ func (d *Device) coolingProbeSample(channelId int, now time.Time) (float32, bool
 		return 0, false
 	}
 	maxAge := time.Duration(deviceStaleInterval) * time.Millisecond
-	return probe.Temperature, coolingSampleValid(now, probe.lastValid, probe.Temperature, maxAge)
+	return probe.Temperature, coolingSampleValid(now, probe.lastValid, probe.Temperature, maxAge, hasFallback)
 }
 
 // setCoolingManual will mark every fan channel, and any fan found later, as
