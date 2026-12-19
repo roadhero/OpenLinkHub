@@ -264,21 +264,88 @@ func TestPiFaultOrder(t *testing.T) {
 	wantPiFaults(t, monitor.Status(), FaultPiFanNoSignal, FaultPiCpuWarm)
 }
 
-func TestPiTemperatureLostClearsItsFaults(t *testing.T) {
-	clock := newFakeClock()
-	pi := newHealthyPi()
-	pi.tempC = 82.0
-	monitor := NewPiMonitor(clock.Now, pi.Read)
-	runPi(monitor, clock, 2*time.Second)
-	wantPiFaults(t, monitor.Status(), FaultPiCpuHot)
+// Losing the temperature is itself a fault, and it must not hide one: a CPU
+// last seen hot is still treated as hot until a reading shows otherwise.
+func TestPiCpuNoReading(t *testing.T) {
+	t.Run("from healthy", func(t *testing.T) {
+		clock := newFakeClock()
+		pi := newHealthyPi()
+		monitor := NewPiMonitor(clock.Now, pi.Read)
+		runPi(monitor, clock, 2*time.Second)
 
-	pi.hasTemp = false
-	runPi(monitor, clock, time.Second)
-	status := monitor.Status()
-	wantPiFaults(t, status)
-	if status.Cpu.TempC != nil {
-		t.Fatalf("cpu.tempC = %v, want null", *status.Cpu.TempC)
-	}
+		pi.hasTemp = false
+		runPi(monitor, clock, time.Second)
+		status := monitor.Status()
+		wantPiFaults(t, status, FaultPiCpuNoReading)
+		if status.Cpu.TempC != nil {
+			t.Fatalf("cpu.tempC = %v, want null", *status.Cpu.TempC)
+		}
+		if status.Fan.Rpm == nil || status.Pwm.Raw == nil {
+			t.Fatalf("fan %+v pwm %+v, want them live", status.Fan, status.Pwm)
+		}
+
+		pi.hasTemp = true
+		runPi(monitor, clock, time.Second)
+		wantPiFaults(t, monitor.Status())
+	})
+
+	t.Run("hot latch survives", func(t *testing.T) {
+		clock := newFakeClock()
+		pi := newHealthyPi()
+		pi.tempC = 82.0
+		monitor := NewPiMonitor(clock.Now, pi.Read)
+		runPi(monitor, clock, 2*time.Second)
+
+		pi.hasTemp = false
+		runPi(monitor, clock, 30*time.Second)
+		wantPiFaults(t, monitor.Status(), FaultPiCpuHot, FaultPiCpuNoReading)
+
+		// Still hot when it reads again inside the hysteresis band.
+		pi.hasTemp, pi.tempC = true, 79.0
+		runPi(monitor, clock, time.Second)
+		wantPiFaults(t, monitor.Status(), FaultPiCpuHot)
+
+		pi.tempC = 60.0
+		runPi(monitor, clock, time.Second)
+		wantPiFaults(t, monitor.Status())
+	})
+
+	t.Run("warm latch survives", func(t *testing.T) {
+		clock := newFakeClock()
+		pi := newHealthyPi()
+		pi.tempC = 76.0
+		monitor := NewPiMonitor(clock.Now, pi.Read)
+		runPi(monitor, clock, 2*time.Second)
+
+		pi.hasTemp = false
+		runPi(monitor, clock, 30*time.Second)
+		wantPiFaults(t, monitor.Status(), FaultPiCpuNoReading, FaultPiCpuWarm)
+
+		pi.hasTemp, pi.tempC = true, 72.0
+		runPi(monitor, clock, time.Second)
+		wantPiFaults(t, monitor.Status(), FaultPiCpuWarm)
+	})
+
+	// Only the PWM reads: neither the temperature nor the tach is silent
+	// about it.
+	t.Run("with no fan signal", func(t *testing.T) {
+		clock := newFakeClock()
+		pi := newHealthyPi()
+		pi.hasTemp, pi.hasRpm = false, false
+		monitor := NewPiMonitor(clock.Now, pi.Read)
+		runPi(monitor, clock, 2*time.Second)
+		wantPiFaults(t, monitor.Status(), FaultPiCpuNoReading, FaultPiFanNoSignal)
+	})
+
+	t.Run("above a stalled fan", func(t *testing.T) {
+		clock := newFakeClock()
+		pi := newHealthyPi()
+		pi.hasTemp = false
+		pi.rpm = 0
+		monitor := NewPiMonitor(clock.Now, pi.Read)
+		runPi(monitor, clock, 11*time.Second)
+		wantPiFaults(t, monitor.Status(), FaultPiCpuNoReading, FaultPiFanStalled)
+	})
 }
 
 func TestPiAgesThenBecomesUnavailable(t *testing.T) {

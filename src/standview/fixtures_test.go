@@ -161,7 +161,7 @@ func knownFault(name string) bool {
 
 func knownPiFault(name string) bool {
 	switch name {
-	case FaultPiUnavailable, FaultPiCpuHot, FaultPiFanStalled, FaultPiFanNoSignal, FaultPiCpuWarm:
+	case FaultPiUnavailable, FaultPiCpuHot, FaultPiCpuNoReading, FaultPiFanStalled, FaultPiFanNoSignal, FaultPiCpuWarm:
 		return true
 	}
 	return false

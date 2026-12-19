@@ -10,11 +10,12 @@ import (
 
 // Pi fault names, in the priority order used by PiStatus.Faults.
 const (
-	FaultPiUnavailable = "piUnavailable"
-	FaultPiCpuHot      = "piCpuHot"
-	FaultPiFanStalled  = "piFanStalled"
-	FaultPiFanNoSignal = "piFanNoSignal"
-	FaultPiCpuWarm     = "piCpuWarm"
+	FaultPiUnavailable  = "piUnavailable"
+	FaultPiCpuHot       = "piCpuHot"
+	FaultPiCpuNoReading = "piCpuNoReading"
+	FaultPiFanStalled   = "piFanStalled"
+	FaultPiFanNoSignal  = "piFanNoSignal"
+	FaultPiCpuWarm      = "piCpuWarm"
 )
 
 // Thresholds from this Pi's thermal table: the firmware runs its fan at full
@@ -101,11 +102,9 @@ func (m *PiMonitor) Sample() {
 	m.lastAt = now
 
 	// Both levels latch until the temperature has fallen clear of them, so a
-	// reading hovering at a threshold does not flicker.
-	if reading.TempC == nil {
-		m.warm = false
-		m.hot = false
-	} else {
+	// reading hovering at a threshold does not flicker. Only a reading can
+	// clear them: a CPU last seen hot is not cooler for being unreadable.
+	if reading.TempC != nil {
 		temp := *reading.TempC
 		if temp >= piHotOn {
 			m.hot = true
@@ -165,10 +164,13 @@ func (m *PiMonitor) Status() *PiStatus {
 	if m.hot {
 		status.Faults = append(status.Faults, FaultPiCpuHot)
 	}
+	if reading.TempC == nil {
+		status.Faults = append(status.Faults, FaultPiCpuNoReading)
+	}
 	if m.stalling && now.Sub(m.stallSince) >= piStallDelay {
 		status.Faults = append(status.Faults, FaultPiFanStalled)
 	}
-	if reading.Rpm == nil && reading.TempC != nil {
+	if reading.Rpm == nil {
 		status.Faults = append(status.Faults, FaultPiFanNoSignal)
 	}
 	if m.warm && !m.hot {
