@@ -348,6 +348,26 @@ func TestPiCpuNoReading(t *testing.T) {
 	})
 }
 
+// A stall is ten seconds of readings that say so. Time that passes while the
+// sensors do not answer proves nothing about the fan.
+func TestPiFanStallNeedsFreshReadings(t *testing.T) {
+	clock := newFakeClock()
+	pi := newHealthyPi()
+	monitor := NewPiMonitor(clock.Now, pi.Read)
+	runPi(monitor, clock, 5*time.Second)
+
+	pi.rpm = 0
+	runPi(monitor, clock, 4*time.Second)
+	pi.readable = false
+	runPi(monitor, clock, 20*time.Second)
+	wantPiFaults(t, monitor.Status())
+
+	pi.readable = true
+	pi.rpm = 900
+	runPi(monitor, clock, time.Second)
+	wantPiFaults(t, monitor.Status())
+}
+
 func TestPiAgesThenBecomesUnavailable(t *testing.T) {
 	clock := newFakeClock()
 	pi := newHealthyPi()

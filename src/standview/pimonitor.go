@@ -167,7 +167,9 @@ func (m *PiMonitor) Status() *PiStatus {
 	if reading.TempC == nil {
 		status.Faults = append(status.Faults, FaultPiCpuNoReading)
 	}
-	if m.stalling && now.Sub(m.stallSince) >= piStallDelay {
+	// Counted up to the last reading, not to now: time without readings
+	// proves nothing about the fan.
+	if m.stalling && m.lastAt.Sub(m.stallSince) >= piStallDelay {
 		status.Faults = append(status.Faults, FaultPiFanStalled)
 	}
 	if reading.Rpm == nil {

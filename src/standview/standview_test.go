@@ -1243,3 +1243,25 @@ func TestStatusBeforeFirstSampleWithBlockedSource(t *testing.T) {
 	}
 	source.unblock()
 }
+
+// While the source does not answer, the stall timer stands still: ten
+// seconds without news are not ten seconds of a fan at zero.
+func TestFanStallTimerStopsWhileSourceBlocks(t *testing.T) {
+	clock := newFakeClock()
+	inner := newHealthySource(clock)
+	source := newBlockingSource(inner)
+	view := New(clock.Now, source.Input)
+	view.SetFreshWait(waitNotAtAll)
+	run(view, clock, 20*time.Second)
+
+	inner.rpm = 0
+	run(view, clock, 4*time.Second)
+
+	source.block()
+	clock.Advance(20 * time.Second)
+	status := view.Status()
+	<-source.entered
+	wantFaults(t, status)
+	wantMs(t, "fan.ageMs", status.Fan.AgeMs, 20000)
+	source.unblock()
+}

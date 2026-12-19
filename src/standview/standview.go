@@ -431,7 +431,7 @@ func (v *View) Status() Status {
 	// has never given a reading is a fault in manual mode as well.
 	probeNeverSeen := probe == nil || probe.LastValidAt.IsZero()
 	stalled := v.stalling && status.Fan.Valid && fan.Rpm == 0 && fan.Duty > 0 &&
-		now.Sub(v.stallSince) >= stallDelay
+		now.Add(-lag).Sub(v.stallSince) >= stallDelay
 	status.Faults = deriveFaults(faultFacts{
 		starting:   uptime < startWindow && !v.seenValid && !status.Fan.Valid && !status.Probe.Valid,
 		live:       live,
