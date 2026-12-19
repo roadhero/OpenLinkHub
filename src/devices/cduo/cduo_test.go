@@ -257,3 +257,42 @@ func TestSetSpeed_SendsDutyPerChannel(t *testing.T) {
 		t.Errorf("speeds = %v, want map[0:60 1:35]", speeds)
 	}
 }
+
+func TestGetDevices_ReadError(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	hub.probes[0].status = probeConnected
+	hub.readErr = errUSB
+
+	if got := d.getDevices(); got != 0 {
+		t.Errorf("getDevices() = %d, want 0", got)
+	}
+	if d.Devices == nil {
+		t.Error("Devices is nil after a failed startup read")
+	}
+}
+
+func TestGetDevices_PortCountBeyondBuffer(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	hub.probes[0].status = probeConnected
+	hub.fanCount = 200
+	hub.probeCount = 200
+
+	d.getDevices()
+
+	if _, ok := d.Devices[0]; !ok {
+		t.Errorf("fan on port 1 not registered: %v", d.Devices)
+	}
+}
+
+func TestGetLedDevices_ReadError(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.readErr = errUSB
+
+	d.getLedDevices()
+
+	if len(d.internalLedDevices) != 0 {
+		t.Errorf("LED channels = %d, want 0", len(d.internalLedDevices))
+	}
+}

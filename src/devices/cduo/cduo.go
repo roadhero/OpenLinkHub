@@ -1970,9 +1970,13 @@ func (d *Device) SetCommanderDuoOverride(channelId int, enabled bool, ledChannel
 // getLedDevices will get all connected LED data
 func (d *Device) getLedDevices() {
 	lc := d.read(modeGetLeds, "getLedDevices")
+	amount := 2
+	if len(lc) < ledStartIndex+amount*4 {
+		// Failed or short read, nothing to parse
+		return
+	}
 	ld := lc[ledStartIndex:] // Channel data starts from position 10 and 4x increments per channel
 
-	amount := 2
 	for i := 0; i < amount; i++ {
 		var numLEDs uint16 = 0
 		var command byte = 00
@@ -2091,6 +2095,12 @@ func (d *Device) getDevices() int {
 
 	// Fans
 	response := d.read(modeGetFans, "getDevices")
+	if len(response) < 7 {
+		// Failed or short read. Probe channel ids follow the fan port count,
+		// so nothing can be registered without it.
+		d.Devices = devices
+		return 0
+	}
 	amount := d.getChannelAmount(response)
 
 	if d.Debug {
@@ -2098,6 +2108,9 @@ func (d *Device) getDevices() int {
 	}
 
 	for i := 0; i < amount; i++ {
+		if i >= len(response[6:]) {
+			break
+		}
 		status := response[6:][i]
 		if d.Debug {
 			logger.Log(logger.Fields{"serial": d.Serial, "port": i, "status": status}).Info("getDevices() - Port Status")
@@ -2154,10 +2167,18 @@ func (d *Device) getDevices() int {
 
 	// Temperatures
 	response = d.read(modeGetTemperatures, "getDevices")
+	if len(response) < 7 {
+		// Failed or short read, keep the fans
+		d.Devices = devices
+		return len(devices)
+	}
 	amount = d.getChannelAmount(response)
 	sensorData := response[6:]
 
 	for i, s := 0, 0; i < amount; i, s = i+1, s+3 {
+		if s+3 > len(sensorData) {
+			break
+		}
 		label := "Set Label"
 		status := sensorData[s : s+3][0]
 		if status == 0x00 {
