@@ -31,6 +31,18 @@ arrives; only the history and the 10 s fan stall timer are fed by a
 one-second sampler.
 After a service restart the history starts empty and the plot says so.
 
+A status request never waits long for the driver. Reading it takes the device
+registry's lock, which a device action from the web UI holds for as long as
+that action lasts. If the read has not returned within 100 ms, the response
+is built from the sampler's last reading instead, with ages that keep
+growing: a busy service shows values getting old and then stale, not
+"Service unreachable". Only one such read is ever in flight, however many
+requests arrive. The stall timer does not advance during that time.
+
+Both samplers (the stand's and the Raspberry Pi's) start with the service and
+run whether or not a DUO is connected or the page is open. That is a choice
+of this fork: the page is meant to be on a display all the time.
+
 Query parameters:
 
 | Parameter | Effect |
@@ -70,7 +82,16 @@ reads another kind of sensor, there is no sensor channel and `probe` is the
 lowest-numbered probe channel. The history belongs to the probe shown and
 starts over when that changes. The first figure is titled with the probe's
 saved label; a probe that still has the default `Set Label` is shown as
-"Stand temperature".
+"Stand temperature". The trend carries the same saved label as its title, or
+"Stand probe" when there is none; it never names a port number.
+
+When the curve reads another kind of sensor (`mode` is `automatic`,
+`duty.source` is `curve` and `cooling.sensorChannelId` is `null`), the
+temperature on the page is not what moves the fan. The mode then reads
+`Auto · not on stand probe` in amber, shortened to an amber `Auto` next to a
+fault badge, and the PWM figure is marked `following another sensor`. A
+service that does not report `cooling.sensorChannelId` at all never shows
+this.
 
 Fault rules:
 
@@ -99,6 +120,7 @@ keeps the trend. Every state changes text, never colour alone.
 | No fan signal | badge `No fan signal` | fan `—`, `no tach reading` | Panel: speed is unknown. |
 | Data stale | badge `Data stale` | old values dimmed with `held · N s old`; `—` after 60 s | Trend with a gap at the right, no latest dot. |
 | Manual | `Manual` | PWM marked `manual` | Trend. |
+| Curve on another sensor | `Auto · not on stand probe` (amber) | PWM marked `following another sensor` | Trend. |
 | Normal | `Auto` / `DUO connected` | live | Trend. |
 
 Other markers: `not confirmed by DUO` under the PWM figure when the hub did
@@ -112,6 +134,8 @@ Freshness on the page:
   as a failure, including 401 when authentication is enabled.
 - A value older than 10 s is dimmed; older than 60 s it is replaced by `—`.
 - A one-second ticker keeps ages moving even if a request hangs.
+- A response the page cannot draw is dropped and shown as "Service
+  unreachable"; polling goes on.
 
 ## Raspberry Pi band
 
@@ -138,6 +162,9 @@ checked again on every pass.
 | Fan speed | `pwmfan` | `fan1_input` | RPM |
 | Fan PWM | `pwmfan` | `pwm1` | 0–255, shown as a rounded percentage (75 is 29 %) |
 
+A value no Pi can produce counts as unreadable: a temperature outside
+−40…150 °C, a fan speed above 30000 RPM, a PWM outside 0–255.
+
 A slow or failing read cannot delay the stand part of the status: the reader
 runs in its own goroutine, takes no driver lock, and a status request only
 copies the last reading.
@@ -159,8 +186,8 @@ stays 1):
 
 | Field | Meaning |
 |---|---|
-| `pi` | Absent until a Pi value has been read at least once since the service started. On a machine that has neither hwmon device it never appears, and the page shows no band at all. |
-| `pi.ageMs` | Age of the last pass that read at least one value. |
+| `pi` | Absent on a machine that has neither hwmon device: the page shows no band at all. A machine where `cpu_thermal` or `pwmfan` exists is a Pi from then on, even if nothing can be read: `pi` appears with the first value, or after 15 s without one as `piUnavailable`. |
+| `pi.ageMs` | Age of the last pass that read at least one value; `null` when there has never been one. |
 | `pi.faults` | Applicable Pi faults, highest priority first; `[]` when healthy. |
 | `pi.cpu.tempC` | `null` when not readable in the last pass. |
 | `pi.fan.rpm` | `null` when there is no tach reading. `0` is a real reading. |
@@ -175,11 +202,17 @@ CPU throttling from 80 °C. There is no throttled flag: reading it needs
 
 | Fault | Rule | Status line | Colour |
 |---|---|---|---|
-| `piUnavailable` | No Pi value could be read for 60 s (after having been read before). Values are `null`. | `Pi data unavailable` | amber |
+| `piUnavailable` | No Pi value could be read for 60 s, or for 15 s on a Pi whose sensors have never answered. Values are `null`. | `Pi data unavailable` | amber |
 | `piCpuHot` | CPU at 80.0 °C or above; clears below 78.0 °C. | `Pi CPU hot` | red |
-| `piFanStalled` | 0 RPM while PWM is above 0, for 10 s. | `Pi fan not turning` | red |
-| `piFanNoSignal` | No fan speed reading while the CPU temperature reads. | `No Pi fan signal` | red |
+| `piCpuNoReading` | The CPU temperature is unreadable while another Pi value reads. | `No Pi CPU reading` | red |
+| `piFanStalled` | 0 RPM while PWM is above 0, across 10 s of readings. | `Pi fan not turning` | red |
+| `piFanNoSignal` | No fan speed reading. | `No Pi fan signal` | red |
 | `piCpuWarm` | CPU at 75.0 °C or above; clears below 70.0 °C. Not listed while `piCpuHot` is. | `Pi CPU warm` | amber |
+
+Only a temperature reading clears `piCpuHot` and `piCpuWarm`. While the
+temperature is unreadable they stay as they were, next to `piCpuNoReading`: a
+CPU last seen hot is not cooler for being unreadable. The stall time counts
+only up to the last reading; passes that read nothing do not add to it.
 
 Without a fault the status line reads `Fan set by Pi firmware`, or
 `Pi fan idle` for 0 RPM at 0 % PWM, which is healthy. The page adds two states
@@ -196,8 +229,10 @@ and a red `0 RPM`.
 `static/stand/fixtures/*.json` are complete API response bodies, one per
 state: `normal`, `manual`, `probe-unavailable`, `probe-recovering`, `probe-missing`,
 `probe-unfitted` (curve bound to an empty probe port while another probe reads),
-`pi-fan-idle`, `pi-fan-stalled`, `pi-hot`, `pi-warm`, `pi-no-fan-signal`,
-`pi-stale`, `pi-unavailable`, `both-faults` (a stand fault and a Pi fault),
+`curve-on-cpu` and `curve-on-cpu-fault` (the curve reads a sensor that is not
+a hub probe, without and with a fault badge),
+`pi-cpu-no-reading`, `pi-fan-idle`, `pi-fan-stalled`, `pi-hot`, `pi-warm`,
+`pi-no-fan-signal`, `pi-stale`, `pi-unavailable`, `both-faults` (a stand fault and a Pi fault),
 `no-pi` (a host without the Pi's sensors: no band),
 `controller-offline`, `stale`, `fan-stalled`, `fan-no-signal`, `starting`,
 `restart-gap`, `max-width`.
