@@ -11,20 +11,19 @@ import (
 // fakePi is a Raspberry Pi with real state: tests set the fields and every
 // read returns a fresh copy.
 type fakePi struct {
-	readable   bool // false: the pass reads nothing at all
-	hasTemp    bool
-	tempC      float64
-	fanPresent bool
-	hasRpm     bool
-	rpm        int
-	hasPwm     bool
-	pwm        int
-	reads      int
+	readable bool // false: the pass reads nothing at all
+	hasTemp  bool
+	tempC    float64
+	hasRpm   bool
+	rpm      int
+	hasPwm   bool
+	pwm      int
+	reads    int
 }
 
 // newHealthyPi is the Pi as measured: 57.9 degrees, 841 RPM, pwm 75.
 func newHealthyPi() *fakePi {
-	return &fakePi{readable: true, hasTemp: true, tempC: 57.9, fanPresent: true, hasRpm: true, rpm: 841, hasPwm: true, pwm: 75}
+	return &fakePi{readable: true, hasTemp: true, tempC: 57.9, hasRpm: true, rpm: 841, hasPwm: true, pwm: 75}
 }
 
 func (p *fakePi) Read() (PiReading, bool) {
@@ -32,7 +31,7 @@ func (p *fakePi) Read() (PiReading, bool) {
 	if !p.readable {
 		return PiReading{}, false
 	}
-	reading := PiReading{FanPresent: p.fanPresent}
+	reading := PiReading{}
 	if p.hasTemp {
 		temp := p.tempC
 		reading.TempC = &temp
@@ -86,7 +85,7 @@ func TestPiNormalStatus(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	// 75 of 255 is 29 %.
-	want := `{"ageMs":600,"faults":[],"cpu":{"tempC":57.9},"fan":{"present":true,"rpm":841},"pwm":{"raw":75,"percent":29}}`
+	want := `{"ageMs":600,"faults":[],"cpu":{"tempC":57.9},"fan":{"rpm":841},"pwm":{"raw":75,"percent":29}}`
 	if string(raw) != want {
 		t.Fatalf("pi JSON =\n%s\nwant\n%s", raw, want)
 	}
@@ -216,13 +215,13 @@ func TestPiFanNoSignal(t *testing.T) {
 	t.Run("no fan device", func(t *testing.T) {
 		clock := newFakeClock()
 		pi := newHealthyPi()
-		pi.fanPresent, pi.hasRpm, pi.hasPwm = false, false, false
+		pi.hasRpm, pi.hasPwm = false, false
 		monitor := NewPiMonitor(clock.Now, pi.Read)
 		runPi(monitor, clock, 5*time.Second)
 		status := monitor.Status()
 
 		wantPiFaults(t, status, FaultPiFanNoSignal)
-		if status.Fan.Present || status.Fan.Rpm != nil || status.Pwm.Raw != nil || status.Pwm.Percent != nil {
+		if status.Fan.Rpm != nil || status.Pwm.Raw != nil || status.Pwm.Percent != nil {
 			t.Fatalf("fan %+v pwm %+v, want absent with nulls", status.Fan, status.Pwm)
 		}
 		if status.Cpu.TempC == nil || *status.Cpu.TempC != 57.9 {
@@ -239,8 +238,8 @@ func TestPiFanNoSignal(t *testing.T) {
 		status := monitor.Status()
 
 		wantPiFaults(t, status, FaultPiFanNoSignal)
-		if !status.Fan.Present || status.Fan.Rpm != nil || status.Pwm.Percent == nil {
-			t.Fatalf("fan %+v pwm %+v, want present, null rpm, live pwm", status.Fan, status.Pwm)
+		if status.Fan.Rpm != nil || status.Pwm.Percent == nil {
+			t.Fatalf("fan %+v pwm %+v, want a null rpm and a live pwm", status.Fan, status.Pwm)
 		}
 	})
 }
@@ -301,7 +300,7 @@ func TestPiAgesThenBecomesUnavailable(t *testing.T) {
 	status = monitor.Status()
 	wantPiFaults(t, status, FaultPiUnavailable)
 	wantMs(t, "pi.ageMs", status.AgeMs, 60000)
-	if status.Cpu.TempC != nil || status.Fan.Present || status.Fan.Rpm != nil ||
+	if status.Cpu.TempC != nil || status.Fan.Rpm != nil ||
 		status.Pwm.Raw != nil || status.Pwm.Percent != nil {
 		t.Fatalf("status = %+v, want nulls once unavailable", status)
 	}

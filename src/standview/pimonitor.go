@@ -44,8 +44,7 @@ type PiCpuStatus struct {
 }
 
 type PiFanStatus struct {
-	Present bool `json:"present"`
-	Rpm     *int `json:"rpm"`
+	Rpm *int `json:"rpm"`
 }
 
 type PiPwmStatus struct {
@@ -142,7 +141,6 @@ func (m *PiMonitor) Status() *PiStatus {
 
 	reading := m.last
 	status.Cpu.TempC = reading.TempC
-	status.Fan.Present = reading.FanPresent
 	status.Fan.Rpm = reading.Rpm
 	status.Pwm.Raw = reading.PwmRaw
 	if reading.PwmRaw != nil {

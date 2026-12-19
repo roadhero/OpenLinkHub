@@ -28,10 +28,9 @@ const (
 // PiReading is one pass over the Raspberry Pi's own sensors. A nil value was
 // not readable in this pass; a fan speed of 0 is a real reading.
 type PiReading struct {
-	TempC      *float64 // CPU temperature, one decimal
-	FanPresent bool     // the fan device exists
-	Rpm        *int
-	PwmRaw     *int // 0-255
+	TempC  *float64 // CPU temperature, one decimal
+	Rpm    *int
+	PwmRaw *int // 0-255
 }
 
 // PiReader reads the Pi's CPU temperature and fan from hwmon. It only ever
@@ -58,7 +57,6 @@ func (r *PiReader) Read() (reading PiReading, ok bool) {
 	}
 
 	if dir, found := r.find(piFanDevice); found {
-		reading.FanPresent = true
 		if rpm, valid := readInt(filepath.Join(dir, "fan1_input")); valid && rpm >= 0 && rpm <= piRpmMax {
 			reading.Rpm = &rpm
 		}

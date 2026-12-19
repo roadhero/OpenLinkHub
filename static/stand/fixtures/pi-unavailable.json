@@ -57,7 +57,6 @@
         "tempC": null
       },
       "fan": {
-        "present": false,
         "rpm": null
       },
       "pwm": {

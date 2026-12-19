@@ -62,8 +62,8 @@ func wantPiReading(t *testing.T, got PiReading, tempC float64, rpm int, pwm int)
 	if got.TempC == nil || *got.TempC != tempC {
 		t.Fatalf("tempC = %v, want %v", got.TempC, tempC)
 	}
-	if !got.FanPresent || got.Rpm == nil || *got.Rpm != rpm {
-		t.Fatalf("fan present %v rpm %v, want %d", got.FanPresent, got.Rpm, rpm)
+	if got.Rpm == nil || *got.Rpm != rpm {
+		t.Fatalf("rpm = %v, want %d", got.Rpm, rpm)
 	}
 	if got.PwmRaw == nil || *got.PwmRaw != pwm {
 		t.Fatalf("pwm = %v, want %d", got.PwmRaw, pwm)
@@ -125,7 +125,7 @@ func TestPiReaderWithoutFanDevice(t *testing.T) {
 	if reading.TempC == nil || *reading.TempC != 57.9 {
 		t.Fatalf("tempC = %v, want 57.9", reading.TempC)
 	}
-	if reading.FanPresent || reading.Rpm != nil || reading.PwmRaw != nil {
+	if reading.Rpm != nil || reading.PwmRaw != nil {
 		t.Fatalf("reading = %+v, want no fan and nulls", reading)
 	}
 }
@@ -152,8 +152,8 @@ func TestPiReaderUnreadableValuesAreNull(t *testing.T) {
 			if reading.Rpm != nil {
 				t.Fatalf("rpm = %d, want null", *reading.Rpm)
 			}
-			if !reading.FanPresent || reading.PwmRaw == nil || *reading.PwmRaw != 75 {
-				t.Fatalf("reading = %+v, want the fan present with pwm 75", reading)
+			if reading.PwmRaw == nil || *reading.PwmRaw != 75 {
+				t.Fatalf("reading = %+v, want pwm 75", reading)
 			}
 		})
 	}

@@ -152,7 +152,7 @@ stays 1):
   "ageMs": 600,
   "faults": [],
   "cpu": { "tempC": 57.9 },
-  "fan": { "present": true, "rpm": 841 },
+  "fan": { "rpm": 841 },
   "pwm": { "raw": 75, "percent": 29 }
 }
 ```
@@ -163,7 +163,6 @@ stays 1):
 | `pi.ageMs` | Age of the last pass that read at least one value. |
 | `pi.faults` | Applicable Pi faults, highest priority first; `[]` when healthy. |
 | `pi.cpu.tempC` | `null` when not readable in the last pass. |
-| `pi.fan.present` | The `pwmfan` device exists. |
 | `pi.fan.rpm` | `null` when there is no tach reading. `0` is a real reading. |
 | `pi.pwm.raw`, `pi.pwm.percent` | `null` together when not readable. |
 

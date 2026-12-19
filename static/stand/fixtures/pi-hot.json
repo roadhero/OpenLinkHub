@@ -57,7 +57,6 @@
         "tempC": 82.4
       },
       "fan": {
-        "present": true,
         "rpm": 7480
       },
       "pwm": {
