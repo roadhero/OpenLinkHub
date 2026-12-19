@@ -1,0 +1,127 @@
+package standview
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+const fixtureDir = "../../static/stand/fixtures"
+
+// fixtureBody is the API response body the page reads: the server's response
+// envelope with a Status in data.
+type fixtureBody struct {
+	Code   int    `json:"code"`
+	Status int    `json:"status"`
+	Data   Status `json:"data"`
+}
+
+var wantFixtures = []string{
+	"controller-offline",
+	"fan-no-signal",
+	"fan-stalled",
+	"manual",
+	"max-width",
+	"normal",
+	"probe-unavailable",
+	"restart-gap",
+	"stale",
+	"starting",
+}
+
+// TestFixturesMatchStatusContract keeps the page fixtures and the API from
+// drifting apart: every fixture must decode into Status with no unknown
+// field, and carry every field Status has.
+func TestFixturesMatchStatusContract(t *testing.T) {
+	paths, err := filepath.Glob(filepath.Join(fixtureDir, "*.json"))
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+
+	names := make([]string, 0, len(paths))
+	for _, path := range paths {
+		names = append(names, strings.TrimSuffix(filepath.Base(path), ".json"))
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != strings.Join(wantFixtures, ",") {
+		t.Fatalf("fixtures = %v, want %v", names, wantFixtures)
+	}
+
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(fixtureDir, name+".json"))
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+
+			var body fixtureBody
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+
+			if body.Code != 200 || body.Status != 1 {
+				t.Errorf("envelope code %d status %d, want 200 and 1", body.Code, body.Status)
+			}
+			status := body.Data
+			if status.V != statusVersion {
+				t.Errorf("v = %d, want %d", status.V, statusVersion)
+			}
+			if status.Mode != ModeAutomatic && status.Mode != ModeManual {
+				t.Errorf("mode = %q", status.Mode)
+			}
+			if status.Faults == nil {
+				t.Error("faults must be an array, not null")
+			}
+			for _, fault := range status.Faults {
+				if !knownFault(fault) {
+					t.Errorf("unknown fault %q", fault)
+				}
+			}
+			switch status.Duty.Source {
+			case SourceCurve, SourceManual, SourceFallback, SourceStartup:
+			default:
+				t.Errorf("duty.source = %q", status.Duty.Source)
+			}
+			if status.History.StepMs != historyStep.Milliseconds() {
+				t.Errorf("history.stepMs = %d", status.History.StepMs)
+			}
+			if len(status.History.TempC) != HistoryBuckets {
+				t.Errorf("history.tempC has %d entries, want %d", len(status.History.TempC), HistoryBuckets)
+			}
+
+			// Re-encoding must give back the same document: a field missing
+			// from the fixture would show up here as an added null or zero.
+			var want, got interface{}
+			if err := json.Unmarshal(raw, &want); err != nil {
+				t.Fatalf("unmarshal fixture: %v", err)
+			}
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatalf("unmarshal encoded: %v", err)
+			}
+			wantJSON, _ := json.Marshal(want)
+			gotJSON, _ := json.Marshal(got)
+			if !bytes.Equal(wantJSON, gotJSON) {
+				t.Errorf("fixture does not round-trip through Status\nfixture: %s\nstatus:  %s", wantJSON, gotJSON)
+			}
+		})
+	}
+}
+
+func knownFault(name string) bool {
+	switch name {
+	case FaultControllerOffline, FaultStarting, FaultProbeUnavailable,
+		FaultFanStalled, FaultFanNoSignal, FaultDataStale:
+		return true
+	}
+	return false
+}
