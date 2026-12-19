@@ -197,9 +197,20 @@ type Devices struct {
 	CellSize           uint8
 }
 
+// hidDevice is the part of the HID handle the driver uses
+type hidDevice interface {
+	Write(p []byte) (int, error)
+	Read(p []byte) (int, error)
+	Close() error
+	GetMfrStr() (string, error)
+	GetProductStr() (string, error)
+	GetSerialNbr() (string, error)
+}
+
 type Device struct {
 	Debug              bool
-	dev                *hid.Device
+	dev                hidDevice
+	now                func() time.Time
 	Manufacturer       string                    `json:"manufacturer"`
 	Product            string                    `json:"product"`
 	Serial             string                    `json:"serial"`
@@ -250,6 +261,7 @@ func Init(vendorId, productId uint16, serial, path string) *common.Device {
 	// Init new struct with HID device
 	d := &Device{
 		dev:         dev,
+		now:         time.Now,
 		ExternalHub: true,
 		Path:        path,
 		Template:    "cduo.html",

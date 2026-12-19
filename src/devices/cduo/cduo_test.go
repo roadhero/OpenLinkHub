@@ -1,0 +1,259 @@
+package cduo
+
+import (
+	"OpenLinkHub/src/config"
+	"OpenLinkHub/src/logger"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+)
+
+const (
+	testSerial = "TESTDUO01"
+
+	fanConnected    = 0x03
+	fanDisconnected = 0x01
+	probeConnected  = 0x00
+	probeMissing    = 0x01
+)
+
+var errUSB = errors.New("usb transfer failed")
+
+// TestMain prepares what the driver expects from the running service: a
+// config file in the working directory and an initialised logger. Both are
+// created in a throw-away directory.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "cduo-test")
+	if err != nil {
+		fmt.Println("unable to create test directory:", err)
+		os.Exit(1)
+	}
+	if err = os.Chdir(dir); err != nil {
+		fmt.Println("unable to enter test directory:", err)
+		os.Exit(1)
+	}
+	config.Init()
+	logger.Init()
+
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+type fakeFan struct {
+	status byte
+	rpm    uint16
+}
+
+type fakeProbe struct {
+	status byte
+	tenths int16
+}
+
+// fakeHID answers the frames the driver sends the way the driver itself
+// parses them. The layout is derived from the driver's parsing, not from
+// captured traffic.
+type fakeHID struct {
+	fans   [2]fakeFan
+	probes [2]fakeProbe
+
+	// Port counts the hub reports. 0 means the real number of ports.
+	fanCount   int
+	probeCount int
+
+	speedAcks    []byte   // reply[2] for each speed write, in order; 0 once used up
+	speedWrites  [][]byte // payload of every speed write
+	onSpeedWrite func()   // called after a speed write is recorded
+
+	writeErr error
+	readErr  error
+
+	mode    byte
+	pending []byte
+}
+
+func newFakeHID() *fakeHID {
+	return &fakeHID{
+		fans: [2]fakeFan{
+			{status: fanDisconnected},
+			{status: fanDisconnected},
+		},
+		probes: [2]fakeProbe{
+			{status: probeMissing},
+			{status: probeMissing},
+		},
+	}
+}
+
+func (f *fakeHID) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	if len(p) != bufferSizeWrite || p[1] != 0x08 {
+		return 0, fmt.Errorf("unexpected frame: % 2x", p)
+	}
+
+	reply := make([]byte, bufferSize)
+	cmd := p[headerSize:]
+	switch {
+	case cmd[0] == 0x0d && cmd[1] == 0x01:
+		f.mode = cmd[2]
+	case cmd[0] == 0x05 && cmd[1] == 0x01 && cmd[2] == 0x01:
+		f.mode = 0
+	case cmd[0] == 0x08 && cmd[1] == 0x01:
+		f.fillReadReply(reply)
+	case cmd[0] == 0x06 && cmd[1] == 0x01:
+		if f.mode == modeSetSpeed[0] {
+			// <len lo> <len hi> 00 00 <type 07 00> <payload>, len counts type and payload
+			size := int(binary.LittleEndian.Uint16(cmd[2:4])) - len(dataTypeSetSpeed)
+			payload := make([]byte, size)
+			copy(payload, cmd[2+headerWriteSize+len(dataTypeSetSpeed):])
+			f.speedWrites = append(f.speedWrites, payload)
+			if len(f.speedAcks) > 0 {
+				reply[2] = f.speedAcks[0]
+				f.speedAcks = f.speedAcks[1:]
+			}
+			if f.onSpeedWrite != nil {
+				f.onSpeedWrite()
+			}
+		}
+	}
+	f.pending = reply
+	return len(p), nil
+}
+
+func (f *fakeHID) fillReadReply(reply []byte) {
+	switch f.mode {
+	case modeGetFans[0]:
+		reply[5] = byte(len(f.fans))
+		if f.fanCount > 0 {
+			reply[5] = byte(f.fanCount)
+		}
+		for i, fan := range f.fans {
+			reply[6+i] = fan.status
+		}
+	case modeGetSpeeds[0]:
+		reply[5] = byte(len(f.fans))
+		for i, fan := range f.fans {
+			binary.LittleEndian.PutUint16(reply[6+2*i:], fan.rpm)
+		}
+	case modeGetTemperatures[0]:
+		reply[5] = byte(len(f.probes))
+		if f.probeCount > 0 {
+			reply[5] = byte(f.probeCount)
+		}
+		for i, probe := range f.probes {
+			reply[6+3*i] = probe.status
+			binary.LittleEndian.PutUint16(reply[7+3*i:], uint16(probe.tenths))
+		}
+	}
+}
+
+func (f *fakeHID) Read(p []byte) (int, error) {
+	if f.readErr != nil {
+		return 0, f.readErr
+	}
+	return copy(p, f.pending), nil
+}
+
+func (f *fakeHID) Close() error                   { return nil }
+func (f *fakeHID) GetMfrStr() (string, error)     { return "Corsair", nil }
+func (f *fakeHID) GetProductStr() (string, error) { return "CORSAIR COMMANDER DUO", nil }
+func (f *fakeHID) GetSerialNbr() (string, error)  { return testSerial, nil }
+
+// speedsOf decodes a recorded speed write into channel -> percent
+func speedsOf(t *testing.T, payload []byte) map[int]byte {
+	t.Helper()
+	if len(payload) < 1 || len(payload) != int(payload[0])*4+1 {
+		t.Fatalf("malformed speed payload: % 2x", payload)
+	}
+	speeds := make(map[int]byte, payload[0])
+	for i := 1; i < len(payload); i += 4 {
+		speeds[int(payload[i])] = payload[i+2]
+	}
+	return speeds
+}
+
+type fakeClock struct {
+	t time.Time
+}
+
+func (c *fakeClock) Now() time.Time          { return c.t }
+func (c *fakeClock) Advance(d time.Duration) { c.t = c.t.Add(d) }
+
+// newTestDevice builds a device on the fake hub without going through Init.
+// No device profile is loaded, so no profile or temperature files are needed.
+func newTestDevice() (*Device, *fakeHID, *fakeClock) {
+	hub := newFakeHID()
+	clock := &fakeClock{t: time.Date(2026, time.January, 5, 12, 0, 0, 0, time.UTC)}
+	d := &Device{
+		dev:                hub,
+		now:                clock.Now,
+		Serial:             testSerial,
+		Product:            "COMMANDER DUO",
+		internalLedDevices: make(map[int]*LedChannel, 6),
+	}
+	return d, hub, clock
+}
+
+func TestGetDevices_RegistersConnectedFanAndProbe(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	hub.probes[0].status = probeConnected
+
+	if got := d.getDevices(); got != 2 {
+		t.Fatalf("getDevices() = %d, want 2", got)
+	}
+
+	fan, ok := d.Devices[0]
+	if !ok {
+		t.Fatalf("fan on port 1 not registered as channel 0: %v", d.Devices)
+	}
+	if !fan.HasSpeed || fan.IsTemperatureProbe || fan.ChannelId != 0 {
+		t.Errorf("channel 0 = %+v, want a fan with channelId 0", fan)
+	}
+
+	probe, ok := d.Devices[2]
+	if !ok {
+		t.Fatalf("probe 1 not registered as channel 2: %v", d.Devices)
+	}
+	if !probe.IsTemperatureProbe || probe.HasSpeed || probe.ChannelId != 2 {
+		t.Errorf("channel 2 = %+v, want a probe with channelId 2", probe)
+	}
+}
+
+func TestGetDeviceData_ReadsRpmAndTemperature(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+
+	d.getDeviceData()
+
+	if got := d.Devices[0].Rpm; got != 900 {
+		t.Errorf("fan rpm = %d, want 900", got)
+	}
+	if got := d.Devices[2].Temperature; got != float32(31.7) {
+		t.Errorf("probe temperature = %v, want 31.7", got)
+	}
+	if got := d.Devices[2].TemperatureString; got == "" {
+		t.Error("probe temperature string is empty")
+	}
+}
+
+func TestSetSpeed_SendsDutyPerChannel(t *testing.T) {
+	d, hub, _ := newTestDevice()
+
+	d.setSpeed(map[int]byte{0: 60, 1: 35}, 0)
+
+	if len(hub.speedWrites) != 1 {
+		t.Fatalf("speed writes = %d, want 1", len(hub.speedWrites))
+	}
+	speeds := speedsOf(t, hub.speedWrites[0])
+	if len(speeds) != 2 || speeds[0] != 60 || speeds[1] != 35 {
+		t.Errorf("speeds = %v, want map[0:60 1:35]", speeds)
+	}
+}
