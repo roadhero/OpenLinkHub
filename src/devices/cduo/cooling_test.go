@@ -137,7 +137,7 @@ func TestCoolingCurveDuty_GraphMatchesLegacyLoop(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			profile := &temperatures.TemperatureProfileData{Points: tt.points, ZeroRpm: tt.zeroRpm}
-			if got := curveDuty(profile, true, tt.pump, tt.temp, 50); got != tt.want {
+			if got, _ := curveDuty(profile, true, tt.pump, tt.temp, 50); got != tt.want {
 				t.Fatalf("curveDuty(graph, pump=%v, temp=%v) = %d, want %d", tt.pump, tt.temp, got, tt.want)
 			}
 		})
@@ -175,7 +175,7 @@ func TestCoolingCurveDuty_StepMatchesLegacyLoop(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			profile := &temperatures.TemperatureProfileData{Profiles: tt.steps, ZeroRpm: tt.zeroRpm}
-			if got := curveDuty(profile, false, tt.pump, tt.temp, 50); got != tt.want {
+			if got, _ := curveDuty(profile, false, tt.pump, tt.temp, 50); got != tt.want {
 				t.Fatalf("curveDuty(step, pump=%v, temp=%v) = %d, want %d", tt.pump, tt.temp, got, tt.want)
 			}
 		})
@@ -186,7 +186,7 @@ func TestCoolingCurveDuty_StepDoesNotModifyProfile(t *testing.T) {
 	profile := &temperatures.TemperatureProfileData{
 		Profiles: []temperatures.TemperatureProfile{{Id: 1, Min: 0, Max: 100, Fans: 10, Pump: 30}},
 	}
-	if got := curveDuty(profile, false, false, 30, 50); got != 20 {
+	if got, _ := curveDuty(profile, false, false, 30, 50); got != 20 {
 		t.Fatalf("curveDuty = %d, want 20", got)
 	}
 	if profile.Profiles[0].Fans != 10 || profile.Profiles[0].Pump != 30 {
@@ -197,19 +197,25 @@ func TestCoolingCurveDuty_StepDoesNotModifyProfile(t *testing.T) {
 func TestCoolingStepMode_OutOfRangeHoldsPrevious(t *testing.T) {
 	profile := coolingStepProfile()
 	for _, temp := range []float32{-1, 0, 20.05, 60.5, 150} {
-		if got := curveDuty(profile, false, false, temp, 37); got != 37 {
-			t.Fatalf("curveDuty(step, temp=%v) = %d, want previous duty 37", temp, got)
+		if got, matched := curveDuty(profile, false, false, temp, 37); got != 37 || matched {
+			t.Fatalf("curveDuty(step, temp=%v) = %d matched %v, want previous duty 37 unmatched", temp, got, matched)
 		}
 	}
-	if got := curveDuty(&temperatures.TemperatureProfileData{}, false, false, 30, 37); got != 37 {
-		t.Fatalf("curveDuty with no steps = %d, want previous duty 37", got)
+	if got, matched := curveDuty(&temperatures.TemperatureProfileData{}, false, false, 30, 37); got != 37 || matched {
+		t.Fatalf("curveDuty with no steps = %d matched %v, want previous duty 37 unmatched", got, matched)
+	}
+	if _, matched := curveDuty(profile, false, false, 30, 37); !matched {
+		t.Fatal("curveDuty inside a step reported no match")
+	}
+	if _, matched := curveDuty(coolingGraphProfile(), true, false, 150, 37); !matched {
+		t.Fatal("curveDuty on a graph reported no match")
 	}
 
-	// Through the loop the held duty is still asserted once and then re-sent.
+	// Before any step matched nothing is written: the device keeps its duty.
 	loop := newCoolingLoop(profile, false)
 	decision := loop.tick(coolingAt(0), 75, true)
-	if decision.duty != byte(defaultSpeedValue) || !decision.write {
-		t.Fatalf("first out-of-range tick = %+v, want held default duty written", decision)
+	if decision.duty != byte(defaultSpeedValue) || decision.write {
+		t.Fatalf("first out-of-range tick = %+v, want the default duty reported without a write", decision)
 	}
 	decision = loop.tick(coolingAt(3), 30, true)
 	if decision.duty != 45 {
@@ -398,7 +404,7 @@ func TestCoolingFallbackDuty_Bounds(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			profile := coolingGraphProfile()
 			profile.FallbackFans = tt.fallback
-			if got := coolingFallbackDuty(profile, true, tt.pump, 50); got != tt.want {
+			if got, _ := coolingFallbackDuty(profile, true, tt.pump, 50); got != tt.want {
 				t.Fatalf("coolingFallbackDuty(%d, pump=%v) = %d, want %d", tt.fallback, tt.pump, got, tt.want)
 			}
 		})
@@ -571,7 +577,7 @@ func TestCoolingFallbackZero_LegacyAssume50(t *testing.T) {
 		t.Fatalf("step legacy fallback duty = %d, want the 40-60 step (80)", decision.duty)
 	}
 
-	if got := coolingFallbackDuty(graph, true, true, 50); got != 92 {
+	if got, _ := coolingFallbackDuty(graph, true, true, 50); got != 92 {
 		t.Fatalf("pump legacy fallback duty = %d, want the pump curve at 50 degrees (92)", got)
 	}
 }
@@ -664,5 +670,22 @@ func TestCoolingWriteFailure_RevertToConfirmedDutyIsStillWritten(t *testing.T) {
 	// Confirmed again: quiet until the re-send interval
 	if decision = loop.tick(coolingAt(9), 70, true); decision.write {
 		t.Fatalf("tick after the confirmed write = %+v, want no write", decision)
+	}
+}
+
+func TestCoolingWriteFailure_RetriedWhenNoStepMatchesAfterwards(t *testing.T) {
+	loop := newCoolingLoop(coolingHotStepProfile(), false)
+	loop.tick(coolingAt(0), 50, true)
+
+	loop.failNext = true
+	loop.tick(coolingAt(3), 70, true)
+	if len(loop.attempts) != 2 || len(loop.writes) != 1 {
+		t.Fatalf("after the failed write: attempts %v writes %v, want a failed attempt at 100", loop.attempts, loop.writes)
+	}
+
+	// Outside every step the held duty is the one that failed: it is retried
+	decision := loop.tick(coolingAt(6), 95, true)
+	if decision.duty != 100 || !decision.write || len(loop.writes) != 2 {
+		t.Fatalf("out-of-range tick after a failed write = %+v writes %v, want 100 retried", decision, loop.writes)
 	}
 }

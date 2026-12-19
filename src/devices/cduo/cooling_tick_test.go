@@ -699,3 +699,50 @@ func TestCoolingTick_StepFallbackDoesNotBecomeHeldDuty(t *testing.T) {
 	coolingTickAfter(d, clock, state, false, 3*time.Second)
 	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
 }
+
+func TestCoolingTick_StepWithoutMatchWritesNothingAtStart(t *testing.T) {
+	coolingUseProfile(t, "CoolHot", coolingHotProbeProfile())
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolHot"
+	state := newCoolingTickState()
+
+	// 95 degrees is above every step: the hub keeps whatever it is set to
+	hub.probes[0].tenths = 950
+	coolingTickAfter(d, clock, state, false, 3*time.Second)
+	coolingTickAfter(d, clock, state, false, 3*time.Second)
+	if len(hub.speedWrites) != 0 {
+		t.Fatalf("speed writes with no matching step = %d (%v), want 0", len(hub.speedWrites), speedsOf(t, hub.speedWrites[0]))
+	}
+	if got := channelOf(t, d.Snapshot(), 0).CoolingState; got != coolingStateOk {
+		t.Fatalf("state = %q, want ok", got)
+	}
+
+	hub.probes[0].tenths = 700
+	coolingTickAfter(d, clock, state, false, 3*time.Second)
+	if len(hub.speedWrites) != 1 || coolingLastSpeed(t, hub, 0) != 100 {
+		t.Fatalf("speed writes once a step matches = %d, want one write of 100", len(hub.speedWrites))
+	}
+}
+
+func TestCoolingTick_StepWithoutMatchWritesNothingAfterProfileChange(t *testing.T) {
+	coolingUseProfile(t, "CoolHot", coolingHotProbeProfile())
+	coolingUseProfile(t, "CoolHotOther", coolingHotProbeProfile())
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolHot"
+	state := newCoolingTickState()
+
+	hub.probes[0].tenths = 700
+	coolingTickAfter(d, clock, state, false, 3*time.Second)
+	if len(hub.speedWrites) != 1 || coolingLastSpeed(t, hub, 0) != 100 {
+		t.Fatalf("speed writes = %d, want one write of 100", len(hub.speedWrites))
+	}
+
+	// New profile, temperature above every step: nothing is written
+	hub.probes[0].tenths = 950
+	d.Devices[0].Profile = "CoolHotOther"
+	coolingTickAfter(d, clock, state, false, 3*time.Second)
+	if len(hub.speedWrites) != 1 {
+		t.Fatalf("speed writes after a profile change with no matching step = %d, want 1", len(hub.speedWrites))
+	}
+	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
+}

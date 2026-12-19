@@ -35,6 +35,7 @@ type coolingChannel struct {
 	lastWrite  time.Time
 	lastDuty   byte
 	written    bool
+	attempted  bool // a write was asked for since the channel started
 }
 
 // coolingDecision is the outcome of one speed loop tick for one fan channel.
@@ -108,8 +109,9 @@ func (c *coolingChannel) resolve(now time.Time, temp float32, valid bool, h floa
 }
 
 // curveDuty will return the duty for given temperature from a graph or step
-// profile. When no step matches the temperature, prev is returned.
-func curveDuty(p *temperatures.TemperatureProfileData, graph, pump bool, temp float32, prev byte) byte {
+// profile. When no step matches the temperature, prev is returned and matched
+// is false. A graph always matches.
+func curveDuty(p *temperatures.TemperatureProfileData, graph, pump bool, temp float32, prev byte) (duty byte, matched bool) {
 	if graph {
 		if pump {
 			value := int(math.Round(float64(temperatures.Interpolate(p.Points[0], temp))))
@@ -119,7 +121,7 @@ func curveDuty(p *temperatures.TemperatureProfileData, graph, pump bool, temp fl
 			if value > 100 {
 				value = 100
 			}
-			return byte(value)
+			return byte(value), true
 		}
 
 		value := int(math.Round(float64(temperatures.Interpolate(p.Points[1], temp))))
@@ -130,14 +132,15 @@ func curveDuty(p *temperatures.TemperatureProfileData, graph, pump bool, temp fl
 		if value > 100 {
 			value = 100
 		}
-		return byte(value)
+		return byte(value), true
 	}
 
-	duty := prev
+	duty = prev
 	for i := 0; i < len(p.Profiles); i++ {
 		profile := p.Profiles[i]
 		minimum := profile.Min + 0.1
 		if common.InBetween(temp, minimum, profile.Max) {
+			matched = true
 			if pump {
 				if profile.Pump < 50 {
 					profile.Pump = 50
@@ -154,13 +157,14 @@ func curveDuty(p *temperatures.TemperatureProfileData, graph, pump bool, temp fl
 			}
 		}
 	}
-	return duty
+	return duty, matched
 }
 
 // coolingFallbackDuty will return the duty for a channel whose probe is
 // unavailable. Without a configured fallback the profile is evaluated at the
-// assumed temperature, as it always was.
-func coolingFallbackDuty(p *temperatures.TemperatureProfileData, graph, pump bool, prev byte) byte {
+// assumed temperature, as it always was; matched is false when that
+// temperature is outside every step.
+func coolingFallbackDuty(p *temperatures.TemperatureProfileData, graph, pump bool, prev byte) (duty byte, matched bool) {
 	if p.FallbackFans == 0 {
 		return curveDuty(p, graph, pump, coolingLegacyFallbackTemp, prev)
 	}
@@ -175,7 +179,7 @@ func coolingFallbackDuty(p *temperatures.TemperatureProfileData, graph, pump boo
 	if value > 100 {
 		value = 100
 	}
-	return byte(value)
+	return byte(value), true
 }
 
 // shouldWrite will report whether duty has to be sent: it was never confirmed,
@@ -205,6 +209,9 @@ func (c *coolingChannel) failed() {
 // previous tick. The caller sends the duty when write is set, then calls
 // wrote when the device confirmed it and failed when it did not.
 //
+// A step profile whose steps have not matched since the channel started asks
+// for no write: prev is reported and the device is left as it is.
+//
 // A profile with a fallback speed holds the probe fault for
 // coolingRecoverAfter after the probe returns. During that hold a valid
 // sample can only raise the duty above the fallback, never lower it. A
@@ -217,19 +224,30 @@ func (c *coolingChannel) decide(now time.Time, p *temperatures.TemperatureProfil
 	eff, fault := c.resolve(now, temp, valid, p.Hysteresis)
 
 	decision := coolingDecision{state: coolingStateOk, temp: eff}
+	matched := true
 	if fault {
 		decision.state = coolingStateProbeUnavailable
 		decision.fallback = true
-		decision.duty = coolingFallbackDuty(p, graph, pump, prev)
+		decision.duty, matched = coolingFallbackDuty(p, graph, pump, prev)
 		if valid {
-			if live := curveDuty(p, graph, pump, eff, decision.duty); live > decision.duty {
+			if live, ok := curveDuty(p, graph, pump, eff, decision.duty); ok && live > decision.duty {
 				decision.duty = live
+				matched = true
 			}
 		}
 	} else {
-		decision.duty = curveDuty(p, graph, pump, eff, prev)
+		decision.duty, matched = curveDuty(p, graph, pump, eff, prev)
 	}
+
 	decision.write = c.shouldWrite(decision.duty, now)
+	if !matched && !c.attempted {
+		// No step has matched since the channel started: there is no duty to
+		// ask for yet, so the device keeps what it is set to
+		decision.write = false
+	}
+	if decision.write {
+		c.attempted = true
+	}
 	return decision
 }
 
