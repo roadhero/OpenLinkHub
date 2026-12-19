@@ -52,13 +52,17 @@ never `0`; ages are milliseconds since the last valid read.
 | `history` | `stepMs`, `newestAgeMs`, `tempC`: 120 entries, oldest first, `null` where no valid sample exists. |
 
 The fan is the lowest-numbered fan channel of the DUO and the probe the
-lowest-numbered probe channel.
+lowest-numbered probe channel. The first figure is titled with the probe's
+saved label; a probe that still has the default `Set Label` is shown as
+"Stand temperature".
 
 Fault rules:
 
 - `starting`: the service is younger than 15 s and has seen no valid reading.
 - `controllerOffline`: no DUO found, or the DUO stopped answering.
-- `probeUnavailable`: the cooling loop reports it has no valid probe reading.
+- `probeUnavailable`: the cooling loop reports it has no valid probe reading, or
+  the probe has never given a reading (this also applies in manual mode, where
+  the cooling loop does not run).
 - `fanStalled`: a valid 0 RPM while a duty above 0 % is requested, for 10 s.
 - `fanNoSignal`: no valid speed reading from the fan port.
 - `dataStale`: a fitted signal is older than the driver's 5 s limit and none of
@@ -74,7 +78,7 @@ keeps the trend. Every state changes text, never colour alone.
 | Service unreachable | `No data` / `Service unreachable` | all `—` | Panel: the page cannot reach OpenLinkHub; time since last contact. |
 | Controller offline | `No control` / `Controller offline` | all `—` | Panel: the DUO is not answering over USB; time since last contact. |
 | Starting up | `Starting` / `Looking for DUO` | all `—` | Panel: waiting for the first readings. |
-| Probe unavailable | badge `Probe unavailable`, `Fallback` when a fallback duty is active | temperature `—` with the last valid value and its age; fan and PWM live | Panel: fallback duty in use, last valid reading. |
+| Probe unavailable | badge `Probe unavailable`, `Fallback` when a fallback duty is active | temperature `—` with the last valid value and its age, or the live value once the probe answers again; fan and PWM live | Panel: fallback duty in use, last valid reading. While the probe is back but the curve has not resumed (15 s of valid readings), the panel says so. |
 | Fan not turning | badge `Fan not turning` | fan `0 RPM` with the requested duty | Panel: 0 RPM while a duty is requested. |
 | No fan signal | badge `No fan signal` | fan `—`, `no tach reading` | Panel: speed is unknown. |
 | Data stale | badge `Data stale` | old values dimmed with `held · N s old`; `—` after 60 s | Trend with a gap at the right, no latest dot. |
@@ -96,8 +100,9 @@ Freshness on the page:
 ## Fixtures and screenshots
 
 `static/stand/fixtures/*.json` are complete API response bodies, one per
-state: `normal`, `manual`, `probe-unavailable`, `controller-offline`, `stale`,
-`fan-stalled`, `fan-no-signal`, `starting`, `restart-gap`, `max-width`.
+state: `normal`, `manual`, `probe-unavailable`, `probe-recovering`, `probe-missing`,
+`controller-offline`, `stale`, `fan-stalled`, `fan-no-signal`, `starting`,
+`restart-gap`, `max-width`.
 `go test ./src/standview/` decodes each of them into the status type with
 unknown fields disallowed, so fixtures and API cannot drift apart.
 

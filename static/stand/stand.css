@@ -150,6 +150,8 @@ body {
 
 .label {
     top: 116px;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: 22px;
     line-height: 30px;
     color: var(--label);
@@ -197,9 +199,9 @@ body {
 #fan-label, #fan, #fan-sub { left: 399px; }
 #pwm-label, #pwm, #pwm-sub { left: 776px; }
 
-#temp, #temp-sub { width: 320px; }
-#fan, #fan-sub { width: 330px; }
-#pwm, #pwm-sub { width: 216px; }
+#temp-label, #temp, #temp-sub { width: 320px; }
+#fan-label, #fan, #fan-sub { width: 330px; }
+#pwm-label, #pwm, #pwm-sub { width: 216px; }
 
 .divider {
     top: 116px;

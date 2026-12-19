@@ -13,6 +13,7 @@
     var TEN_MINUTES_MS = 600000;
     var UNREACHABLE_FIXTURE_AGE_MS = 14000;
 
+    var DEFAULT_PROBE_LABEL = 'Stand temperature';
     var DASH = '\u2014';
     var NBSP = '\u00a0';
 
@@ -95,7 +96,9 @@
     }
 
     function tempFigure(data, probe, probeFault) {
-        if (probe.state === 'live' && !probeFault) {
+        // A live reading is shown even while the fault lasts: the cooling loop
+        // waits for 15 s of valid readings before it trusts the probe again.
+        if (probe.state === 'live') {
             return { value: formatTemp(probe.value), tone: 'accent', sub: '', subTone: 'muted' };
         }
         if (probe.state === 'held' && !probeFault) {
@@ -193,10 +196,17 @@
             panel.tone = 'text';
             panel.line1 = 'Waiting for the first readings from the DUO.';
         } else if (fault === 'probeUnavailable') {
-            panel.line1 = data.cooling.fallbackActive
-                ? 'Fan held at fallback duty ' + percent(data.cooling.fallbackDuty) + ' until the probe returns.'
-                : 'Automatic cooling has no temperature input.';
-            if (lastTemp !== null && probe.ageMs !== null) {
+            if (data.cooling.fallbackActive) {
+                panel.line1 = 'Fan held at fallback duty ' + percent(data.cooling.fallbackDuty) +
+                    ' until the probe returns.';
+            } else if (data.mode === 'manual') {
+                panel.line1 = 'No temperature reading from the stand probe. Fan speed is set manually.';
+            } else {
+                panel.line1 = 'Automatic cooling has no temperature input.';
+            }
+            if (probe.state === 'live') {
+                panel.line2 = 'The probe is reading again. The curve resumes after 15 s of valid readings.';
+            } else if (lastTemp !== null && probe.ageMs !== null) {
                 panel.line2 = 'Last valid reading ' + formatTemp(lastTemp) + NBSP + '°C, ' +
                     formatAge(probe.ageMs) + ' ago.';
             }
@@ -266,7 +276,7 @@
         var fan = reading(data.fan.valid, data.fan.rpm, data.fan.ageMs, elapsedMs);
         var probeFault = data.faults.indexOf('probeUnavailable') !== -1;
         var stalled = data.faults.indexOf('fanStalled') !== -1;
-        var probeLive = probe.state === 'live' && !probeFault;
+        var probeLive = probe.state === 'live';
 
         // The page can see staleness the service cannot: time passing here.
         var locallyStale = (data.probe.present && probe.state !== 'live') ||
@@ -453,6 +463,8 @@
         var unreachable = forcedUnreachable || failures >= UNREACHABLE_FAILURES ||
             now - lastGoodAt > UNREACHABLE_MS;
         paint(buildView(last ? last.data : null, elapsedMs, unreachable));
+        // The owner's saved probe label, when the service knows one.
+        setText(byId('temp-label'), (last && last.data.probe.label) || DEFAULT_PROBE_LABEL);
     }
 
     // ---- data -------------------------------------------------------------

@@ -786,3 +786,39 @@ func TestGetStatusBeforeInit(t *testing.T) {
 		t.Fatalf("GetStatus before Init = %+v, want nil", status)
 	}
 }
+
+// A probe with no reading at all is a fault in every mode: in manual mode the
+// cooling loop is not running and would never report it.
+func TestProbeNeverSeenIsUnavailable(t *testing.T) {
+	tests := []struct {
+		name         string
+		hasProbe     bool
+		manual       bool
+		coolingState string
+	}{
+		{"no channel, manual", false, true, "manual"},
+		{"no channel, before the first speed loop pass", false, false, ""},
+		{"channel that never read, manual", true, true, "manual"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clock := newFakeClock()
+			source := newHealthySource(clock)
+			source.hasProbe = test.hasProbe
+			source.probeReads = false
+			source.manual = test.manual
+			source.coolingState = test.coolingState
+			view := newView(clock, source)
+			run(view, clock, 20*time.Second)
+			status := view.Status()
+
+			wantFaults(t, status, FaultProbeUnavailable)
+			if status.Cooling.ProbeFault {
+				t.Fatalf("cooling.probeFault must stay the cooling loop's own verdict: %+v", status.Cooling)
+			}
+			if status.Probe.TempC != nil || status.Probe.AgeMs != nil || status.Probe.LastValidTempC != nil {
+				t.Fatalf("probe = %+v, want nulls", status.Probe)
+			}
+		})
+	}
+}

@@ -324,11 +324,14 @@ func (v *View) Status() Status {
 		status.Duty.Source = SourceCurve
 	}
 
+	// The cooling loop reports a lost probe only while it runs. A probe that
+	// has never given a reading is a fault in manual mode as well.
+	probeNeverSeen := probe == nil || probe.LastValidAt.IsZero()
 	stalled := v.stalling && status.Fan.Valid && v.sampleAt.Sub(v.stallSince) >= stallDelay
 	status.Faults = deriveFaults(faultFacts{
 		starting:   uptime < startWindow && !v.seenValid,
 		live:       live,
-		probeFault: status.Cooling.ProbeFault,
+		probeFault: status.Cooling.ProbeFault || probeNeverSeen,
 		fanStalled: stalled,
 		fanValid:   status.Fan.Valid,
 		anyStale:   status.Probe.Stale || status.Fan.Stale,

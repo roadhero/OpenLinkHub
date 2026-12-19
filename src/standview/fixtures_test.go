@@ -27,6 +27,8 @@ var wantFixtures = []string{
 	"manual",
 	"max-width",
 	"normal",
+	"probe-missing",
+	"probe-recovering",
 	"probe-unavailable",
 	"restart-gap",
 	"stale",
