@@ -1315,3 +1315,25 @@ func TestGetDeviceData_LateFanDefaultNotAcknowledged(t *testing.T) {
 		t.Errorf("fan duty = %d confirmed %v, want the default %d not confirmed", fan.Duty, fan.DutyConfirmed, defaultSpeedValue)
 	}
 }
+
+func TestGetDeviceData_LateFanGetsSavedSpeedProfile(t *testing.T) {
+	coolingUseProfile(t, "Stand", coolingProbeProfile())
+	d, hub, _ := newTestDevice()
+	d.DeviceProfile = &DeviceProfile{
+		SpeedProfiles: map[int]string{0: "Stand", 1: "Deleted"},
+		Labels:        map[int]string{0: "Stand fan"},
+	}
+	d.getDevices()
+
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.fans[1] = fakeFan{status: fanConnected, rpm: 800}
+	pollUntilRegistered(d)
+
+	if got := channelOf(t, d.Snapshot(), 0).Profile; got != "Stand" {
+		t.Errorf("late fan profile = %q, want the saved \"Stand\"", got)
+	}
+	// A saved profile that no longer exists falls back, as at startup
+	if got := channelOf(t, d.Snapshot(), 1).Profile; got != "Normal" {
+		t.Errorf("late fan with a deleted profile = %q, want \"Normal\"", got)
+	}
+}
