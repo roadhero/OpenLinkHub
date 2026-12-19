@@ -31,6 +31,7 @@ var wantFixtures = []string{
 	"max-width",
 	"no-pi",
 	"normal",
+	"pi-cpu-no-reading",
 	"pi-fan-idle",
 	"pi-fan-stalled",
 	"pi-hot",

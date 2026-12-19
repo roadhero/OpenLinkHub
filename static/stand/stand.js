@@ -41,6 +41,7 @@
     var PI_FAULT_TEXT = {
         piUnavailable: 'Pi data unavailable',
         piCpuHot: 'Pi CPU hot',
+        piCpuNoReading: 'No Pi CPU reading',
         piFanStalled: 'Pi fan not turning',
         piFanNoSignal: 'No Pi fan signal',
         piCpuWarm: 'Pi CPU warm',
