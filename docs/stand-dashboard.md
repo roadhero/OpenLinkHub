@@ -2,7 +2,10 @@
 
 A fixed 1024 × 600 page for a small mounted display. It shows the stand
 temperature (Commander DUO probe), the measured fan speed, the requested PWM
-duty and whether automatic cooling is working. It needs no touch, mouse or
+duty and whether automatic cooling is working. A smaller band along the bottom
+shows the Raspberry Pi's own CPU temperature, fan speed and fan PWM. The
+stand figures are titled with the probe's label, "MacBook fan speed" and
+"PWM request"; every Pi label carries the word "Pi". It needs no touch, mouse or
 keyboard, and it only reads: closing or reloading it cannot affect cooling.
 
 ## URL
@@ -53,6 +56,7 @@ never `0`; ages are milliseconds since the last valid read.
 | `duty` | `known`, `percent`, `confirmed`, `source` (`curve`, `manual`, `fallback`, `startup`), `ageMs`. |
 | `cooling` | `probeFault`, `fallbackActive`, `fallbackDuty`, `sensorChannelId` (the probe channel the fan's curve reads, `null` when it reads none), `profile`. |
 | `history` | `stepMs`, `newestAgeMs`, `tempC`: 120 entries, oldest first, `null` where no valid sample exists. |
+| `pi` | The Raspberry Pi's own readings, see [Raspberry Pi band](#raspberry-pi-band). Absent on a host without the Pi's sensors. |
 
 The fan is the lowest-numbered fan channel of the DUO.
 
@@ -109,11 +113,93 @@ Freshness on the page:
 - A value older than 10 s is dimmed; older than 60 s it is replaced by `—`.
 - A one-second ticker keeps ages moving even if a request hangs.
 
+## Raspberry Pi band
+
+The band at the bottom (y 476–560) shows the computer the service runs on:
+**Pi CPU** (°C), **Pi fan** (RPM) and **Pi fan PWM** (%), with one status line
+under the title "Raspberry Pi". It is display only. The Pi's firmware controls
+that fan; the service only reads.
+
+The band and the stand are independent. A Pi fault appears only in the band,
+never in the header badge, the mode, the fault panel or the footer, and no
+stand or DUO state changes the band: with the controller offline the Pi
+figures stay live. The trend above it is the stand probe's, never the Pi's.
+
+### Source
+
+Read-only sysfs under `/sys/class/hwmon`, once per second on its own ticker.
+Devices are found by the content of their `name` file, never by their
+`hwmonN` number, which changes across boots and driver reloads; the name is
+checked again on every pass.
+
+| Value | Device (`name`) | File | Unit |
+|---|---|---|---|
+| CPU temperature | `cpu_thermal` | `temp1_input` | millidegrees Celsius, shown with one decimal |
+| Fan speed | `pwmfan` | `fan1_input` | RPM |
+| Fan PWM | `pwmfan` | `pwm1` | 0–255, shown as a rounded percentage (75 is 29 %) |
+
+A slow or failing read cannot delay the stand part of the status: the reader
+runs in its own goroutine, takes no driver lock, and a status request only
+copies the last reading.
+
+### Fields
+
+`data.pi` in the response of `GET /api/stand/status` (the document version
+stays 1):
+
+```json
+"pi": {
+  "ageMs": 600,
+  "faults": [],
+  "cpu": { "tempC": 57.9 },
+  "fan": { "present": true, "rpm": 841 },
+  "pwm": { "raw": 75, "percent": 29 }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `pi` | Absent until a Pi value has been read at least once since the service started. On a machine that has neither hwmon device it never appears, and the page shows no band at all. |
+| `pi.ageMs` | Age of the last pass that read at least one value. |
+| `pi.faults` | Applicable Pi faults, highest priority first; `[]` when healthy. |
+| `pi.cpu.tempC` | `null` when not readable in the last pass. |
+| `pi.fan.present` | The `pwmfan` device exists. |
+| `pi.fan.rpm` | `null` when there is no tach reading. `0` is a real reading. |
+| `pi.pwm.raw`, `pi.pwm.percent` | `null` together when not readable. |
+
+### Faults and thresholds
+
+The temperature thresholds follow this Pi's own thermal table: trip points at
+50, 60, 67.5 and 75 °C with 5 °C hysteresis, the fan at full from 75 °C, and
+CPU throttling from 80 °C. There is no throttled flag: reading it needs
+`/dev/vcio`, which the service does not open.
+
+| Fault | Rule | Status line | Colour |
+|---|---|---|---|
+| `piUnavailable` | No Pi value could be read for 60 s (after having been read before). Values are `null`. | `Pi data unavailable` | amber |
+| `piCpuHot` | CPU at 80.0 °C or above; clears below 78.0 °C. | `Pi CPU hot` | red |
+| `piFanStalled` | 0 RPM while PWM is above 0, for 10 s. | `Pi fan not turning` | red |
+| `piFanNoSignal` | No fan speed reading while the CPU temperature reads. | `No Pi fan signal` | red |
+| `piCpuWarm` | CPU at 75.0 °C or above; clears below 70.0 °C. Not listed while `piCpuHot` is. | `Pi CPU warm` | amber |
+
+Without a fault the status line reads `Fan set by Pi firmware`, or
+`Pi fan idle` for 0 RPM at 0 % PWM, which is healthy. The page adds two states
+of its own: `Pi data stale` (amber, figures dimmed) when the Pi reading is
+older than 10 s, and `No data` with dashes while the service is unreachable.
+A reading 60 s old is shown as unavailable.
+
+The status line shows the first fault; each figure still reflects its own
+signal, so a hot CPU with a stopped fan shows `Pi CPU hot`, a red temperature
+and a red `0 RPM`.
+
 ## Fixtures and screenshots
 
 `static/stand/fixtures/*.json` are complete API response bodies, one per
 state: `normal`, `manual`, `probe-unavailable`, `probe-recovering`, `probe-missing`,
 `probe-unfitted` (curve bound to an empty probe port while another probe reads),
+`pi-fan-idle`, `pi-fan-stalled`, `pi-hot`, `pi-warm`, `pi-no-fan-signal`,
+`pi-stale`, `pi-unavailable`, `both-faults` (a stand fault and a Pi fault),
+`no-pi` (a host without the Pi's sensors: no band),
 `controller-offline`, `stale`, `fan-stalled`, `fan-no-signal`, `starting`,
 `restart-gap`, `max-width`.
 `go test ./src/standview/` decodes each of them into the status type with
@@ -135,8 +221,9 @@ tools/stand/shoot.sh "$HOME/olh-stand-shots"
 The script serves `static/stand` on `127.0.0.1:8765`, takes one screenshot per
 fixture plus `unreachable`, stops its server and runs `tools/stand/check.py`
 (needs Pillow). The check fails when an image is not exactly 1024 × 600, when
-it contains a `#ff00ff` pixel, or when the pixel at (5, 5) is not the page
-background. In fixture mode the page paints a magenta bar across the top when
+it contains a `#ff00ff` pixel, when the pixel at (5, 5) is not the page
+background, or when the rule that opens the Raspberry Pi band is missing (for
+`no-pi`: when it is there). In fixture mode the page paints a magenta bar across the top when
 any text does not fit its box, which is what the second check looks for.
 
 Firefox installed as a snap cannot see `/tmp` or hidden directories: the output
