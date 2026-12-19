@@ -55,6 +55,7 @@ func Start() {
 	macro.Init()        // Macro
 	motherboards.Init() // Motherboards
 	devices.Init()      // Devices
+	devices.InitStand() // Stand dashboard
 	battery.Init()      // Desktop battery
 	monitor.Init()      // Monitor
 	language.Init()     // Language

@@ -26,6 +26,7 @@ import (
 	"OpenLinkHub/src/scheduler"
 	"OpenLinkHub/src/server/certificate"
 	"OpenLinkHub/src/server/requests"
+	"OpenLinkHub/src/standview"
 	"OpenLinkHub/src/stats"
 	"OpenLinkHub/src/systeminfo"
 	"OpenLinkHub/src/systray"
@@ -264,6 +265,17 @@ func getDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Send(w)
 	}
+}
+
+// getStandStatus returns response on /api/stand/status
+func getStandStatus(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	resp := &Response{
+		Code:   http.StatusOK,
+		Status: 1,
+		Data:   standview.GetStatus(),
+	}
+	resp.Send(w)
 }
 
 // getDeviceProfiles returns response on /devices
@@ -2929,6 +2941,7 @@ func setRoutes() http.Handler {
 	handleFunc(r, "/api/storageTemp", http.MethodGet, getStorageTemperature)
 	handleFunc(r, "/api/batteryStats", http.MethodGet, getBatteryStats)
 	handleFunc(r, "/api/devices/", http.MethodGet, getDevices)
+	handleFunc(r, "/api/stand/status", http.MethodGet, getStandStatus)
 	handleFunc(r, "/api/device/profiles/", http.MethodGet, getDeviceProfiles)
 	handleFunc(r, "/api/color/", http.MethodGet, getColor)
 	handleFunc(r, "/api/color/zone/", http.MethodGet, getZoneColor)
