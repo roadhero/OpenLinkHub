@@ -1003,6 +1003,9 @@ func TestProbeFallsBackToLowestWithoutSensorChannel(t *testing.T) {
 		sensor       int
 	}{
 		{"manual", true, "manual", 3},
+		// The global switch alone decides: a channel still carrying the
+		// curve's last state is not being driven by it.
+		{"manual switch over a leftover curve state", true, "ok", 3},
 		{"curve on another sensor", false, "ok", -1},
 		{"before the first speed loop pass", false, "", 3},
 	}
