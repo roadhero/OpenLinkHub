@@ -158,6 +158,16 @@
         return figure;
     }
 
+    // offProbe is true when the fan follows a curve that reads something
+    // other than a hub probe (the CPU, say): the temperature shown here is
+    // then not what moves the fan. A service too old to report the curve's
+    // sensor never triggers it, nor does the time before the first curve pass.
+    function offProbe(data) {
+        var cooling = data.cooling;
+        return data.mode === 'automatic' && data.duty.source === 'curve' &&
+            'sensorChannelId' in cooling && cooling.sensorChannelId == null;
+    }
+
     function pwmFigure(data) {
         var duty = data.duty;
         if (!duty.known || duty.percent === null) {
@@ -172,16 +182,23 @@
             figure.subTone = 'warn';
         } else if (duty.source === 'manual') {
             figure.sub = 'manual';
+        } else if (offProbe(data)) {
+            figure.sub = 'following another sensor';
         }
         return figure;
     }
 
-    function modeFor(data) {
+    function modeFor(data, withBadge) {
         if (data.cooling.fallbackActive) {
             return { text: 'Fallback', tone: 'warn', dot: true };
         }
         if (data.mode === 'manual') {
             return { text: 'Manual', tone: 'warn', dot: true };
+        }
+        if (offProbe(data)) {
+            // Next to a fault badge the long form does not fit; the colour
+            // and the line under the PWM figure still say it.
+            return { text: withBadge ? 'Auto' : 'Auto \u00b7 not on stand probe', tone: 'warn', dot: true };
         }
         // Automatic without a temperature input is not healthy: keep the
         // reported mode but take the accent colour away.
@@ -372,7 +389,7 @@
         var isWarning = fault === 'dataStale';
         return {
             badge: fault ? { text: FAULT_TEXT[fault], tone: isWarning ? 'warn' : 'fault' } : null,
-            mode: modeFor(data),
+            mode: modeFor(data, fault !== null),
             conn: { text: 'DUO connected', tone: 'label' },
             temp: tempFigure(data, probe, probeFault),
             fan: fanFigure(data, fan, stalled),

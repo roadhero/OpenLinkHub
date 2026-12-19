@@ -23,6 +23,8 @@ type fixtureBody struct {
 var wantFixtures = []string{
 	"both-faults",
 	"controller-offline",
+	"curve-on-cpu",
+	"curve-on-cpu-fault",
 	"fan-no-signal",
 	"fan-stalled",
 	"manual",
