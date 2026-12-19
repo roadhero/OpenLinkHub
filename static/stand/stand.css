@@ -228,6 +228,10 @@ body {
 #trend-title {
     left: 32px;
     top: 287px;
+    max-width: 760px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 18px;
     font-weight: 700;
     line-height: 24px;

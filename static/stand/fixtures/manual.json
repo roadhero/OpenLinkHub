@@ -13,7 +13,7 @@
     },
     "probe": {
       "channelId": 2,
-      "label": "Stand temperature",
+      "label": "Stand underside",
       "present": true,
       "valid": true,
       "stale": false,

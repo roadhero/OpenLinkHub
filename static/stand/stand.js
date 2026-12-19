@@ -14,6 +14,8 @@
     var UNREACHABLE_FIXTURE_AGE_MS = 14000;
 
     var DEFAULT_PROBE_LABEL = 'Stand temperature';
+    var DEFAULT_TREND_TITLE = 'Stand probe';
+    var UNSET_LABEL = 'Set Label'; // what the hub shows for a port nobody named
     var DASH = '\u2014';
     var NBSP = '\u00a0';
 
@@ -386,6 +388,17 @@
         };
     }
 
+    // trendTitle names the chart after the probe it plots, when the owner
+    // named that probe. It never guesses a port number: the plotted probe is
+    // whichever one the curve reads.
+    function trendTitle(data) {
+        var label = data ? data.probe.label : null;
+        if (!label || label === UNSET_LABEL || label === DEFAULT_PROBE_LABEL) {
+            return DEFAULT_TREND_TITLE;
+        }
+        return label;
+    }
+
     // ---- chart ------------------------------------------------------------
 
     function yScale(values) {
@@ -570,6 +583,7 @@
         paint(buildView(last ? last.data : null, elapsedMs, unreachable));
         // The owner's saved probe label, when the service knows one.
         setText(byId('temp-label'), (last && last.data.probe.label) || DEFAULT_PROBE_LABEL);
+        setText(byId('trend-title'), trendTitle(last ? last.data : null));
     }
 
     // ---- data -------------------------------------------------------------
