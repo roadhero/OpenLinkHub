@@ -760,3 +760,49 @@ func TestCoolingTick_FallbackNeverBelowAssumed50(t *testing.T) {
 	}
 	coolingExpectChannel(t, d, 0, 40, coolingStateProbeUnavailable, 40)
 }
+
+// Run with -race: the API changes a channel's profile and label while the
+// speed loop and Snapshot read them.
+func TestCoolingTick_ConcurrentWithProfileAndLabelChanges(t *testing.T) {
+	useProfileDirectory(t)
+	coolingUseProfile(t, "CoolHot", coolingHotProbeProfile())
+	coolingUseProfile(t, "CoolHotOther", coolingHotProbeProfile())
+	d, _, _ := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolHot"
+	d.saveDeviceProfile()
+	state := newCoolingTickState()
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			if got := d.UpdateSpeedProfile(0, "CoolHotOther"); got != 1 {
+				t.Errorf("UpdateSpeedProfile() = %d, want 1", got)
+				return
+			}
+			d.UpdateDeviceLabel(0, "Stand fan")
+			d.ResetSpeedProfiles("CoolHotOther")
+			d.UpdateSpeedProfileBulk([]int{0}, "CoolHot")
+			d.UpdateDeviceLabel(0, "Fan")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			d.coolingTick(state, true)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			d.Snapshot()
+		}
+	}()
+	wg.Wait()
+
+	channel := channelOf(t, d.Snapshot(), 0)
+	if channel.Profile != "CoolHot" || channel.Label != "Fan" {
+		t.Fatalf("channel profile %q label %q, want CoolHot and Fan", channel.Profile, channel.Label)
+	}
+}

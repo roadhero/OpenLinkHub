@@ -1481,12 +1481,18 @@ func (d *Device) UpdateSpeedProfile(channelId int, profile string) uint8 {
 
 	if channelId < 0 {
 		d.DeviceProfile.MultiProfile = profile
+		// The speed loop and Snapshot read the profile, so it is set under the
+		// state lock; the lock is not held while the profile is saved
+		d.stateMu.Lock()
 		for _, device := range d.Devices {
 			d.Devices[device.ChannelId].Profile = profile
 		}
+		d.stateMu.Unlock()
 	} else {
 		if _, ok := d.Devices[channelId]; ok {
+			d.stateMu.Lock()
 			d.Devices[channelId].Profile = profile
+			d.stateMu.Unlock()
 		}
 	}
 
@@ -1535,7 +1541,9 @@ func (d *Device) UpdateSpeedProfileBulk(channelIds []int, profile string) uint8 
 		for _, channelId := range channelIds {
 			if _, ok := d.Devices[channelId]; ok {
 				// Update channel with new profile
+				d.stateMu.Lock()
 				d.Devices[channelId].Profile = profile
+				d.stateMu.Unlock()
 			} else {
 				return 0
 			}
@@ -1555,7 +1563,9 @@ func (d *Device) ResetSpeedProfiles(profile string) {
 	for _, device := range d.Devices {
 		if device.HasSpeed {
 			if device.Profile == profile {
+				d.stateMu.Lock()
 				d.Devices[device.ChannelId].Profile = "Normal"
+				d.stateMu.Unlock()
 				i++
 			}
 		}
@@ -2963,7 +2973,9 @@ func (d *Device) UpdateDeviceLabel(channelId int, label string) uint8 {
 		return 0
 	}
 
+	d.stateMu.Lock()
 	d.Devices[channelId].Label = label
+	d.stateMu.Unlock()
 	d.saveDeviceProfile()
 	return 1
 }
@@ -3089,12 +3101,14 @@ func (d *Device) ChangeDeviceProfile(profileName string) uint8 {
 			d.RgbDevices[device.ChannelId].Label = profile.RGBLabels[device.ChannelId]
 		}
 
+		d.stateMu.Lock()
 		for _, device := range d.Devices {
 			if device.HasSpeed {
 				d.Devices[device.ChannelId].Profile = profile.SpeedProfiles[device.ChannelId]
 			}
 			d.Devices[device.ChannelId].Label = profile.Labels[device.ChannelId]
 		}
+		d.stateMu.Unlock()
 
 		newProfile := profile
 		newProfile.Active = true
