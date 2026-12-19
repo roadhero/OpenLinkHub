@@ -267,12 +267,20 @@
         return panel;
     }
 
+    function isObject(value) {
+        return typeof value === 'object' && value !== null;
+    }
+
+    function numberOrNull(value) {
+        return typeof value === 'number' && isFinite(value) ? value : null;
+    }
+
     // piView builds the Raspberry Pi band, or returns null when there is none
     // to show: the service reports no Pi readings on a host without the Pi's
     // sensors. It depends only on data.pi and on whether the service answers:
     // stand and DUO faults never change it, and it never changes them.
     function piView(data, elapsedMs, unreachable) {
-        if (!data || !data.pi) {
+        if (!data || data.pi === undefined || data.pi === null) {
             return null;
         }
         var none = { value: DASH, blank: true, tone: 'dim' };
@@ -283,13 +291,17 @@
             return view;
         }
 
+        // A pi object that is not what the service documents is no reading:
+        // the band says so instead of showing parts of it.
         var pi = data.pi;
-        var ageMs = pi.ageMs !== null ? pi.ageMs + elapsedMs : null;
-        var faults = pi.faults;
-        if (ageMs === null || ageMs >= BLANK_MS || faults.indexOf('piUnavailable') !== -1) {
+        var wellFormed = isObject(pi) && Array.isArray(pi.faults) &&
+            isObject(pi.cpu) && isObject(pi.fan) && isObject(pi.pwm);
+        var ageMs = wellFormed && typeof pi.ageMs === 'number' ? pi.ageMs + elapsedMs : null;
+        if (ageMs === null || ageMs >= BLANK_MS || pi.faults.indexOf('piUnavailable') !== -1) {
             view.status = { text: PI_FAULT_TEXT.piUnavailable, tone: 'warn', pill: true };
             return view;
         }
+        var faults = pi.faults;
 
         var held = ageMs > DIM_MS;
         function figure(value, text, tone) {
@@ -305,9 +317,9 @@
             cpuTone = 'warn';
         }
         var stalled = faults.indexOf('piFanStalled') !== -1;
-        var temp = pi.cpu.tempC;
-        var rpm = pi.fan.rpm;
-        var duty = pi.pwm.percent;
+        var temp = numberOrNull(pi.cpu.tempC);
+        var rpm = numberOrNull(pi.fan.rpm);
+        var duty = numberOrNull(pi.pwm.percent);
         view.cpu = figure(temp, temp === null ? '' : formatTemp(temp), cpuTone);
         view.fan = figure(rpm, rpm === null ? '' : formatRpm(rpm), stalled ? 'fault' : 'text');
         view.pwm = figure(duty, String(duty), 'text');
@@ -590,7 +602,25 @@
         setText(byId('footer-left'), view.footer.text, view.footer.tone);
     }
 
+    // render never throws: the poll loop and the ticker both run through it,
+    // and neither may stop. A document that cannot be drawn is dropped and
+    // shown as no contact rather than left on screen looking current.
     function render() {
+        try {
+            draw();
+        } catch (error) {
+            console.error('stand: cannot draw the status document', error);
+            last = null;
+            failures = UNREACHABLE_FAILURES;
+            try {
+                draw();
+            } catch (second) {
+                console.error('stand: cannot draw the fallback view', second);
+            }
+        }
+    }
+
+    function draw() {
         var now = performance.now();
         var elapsedMs = 0;
         if (last !== null) {
@@ -635,8 +665,9 @@
             })
             .then(function () {
                 clearTimeout(timeout);
-                render();
+                // Scheduled before drawing, so nothing in it can stop polling.
                 setTimeout(poll, POLL_MS);
+                render();
             });
     }
 
