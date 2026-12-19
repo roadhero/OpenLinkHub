@@ -23,6 +23,9 @@ GET /api/stand/status
 
 The service keeps the state and the last ten minutes of probe history (120
 buckets of 5 seconds, in memory only), so a page reload shows the same trend.
+The current values in each response are read from the driver when the request
+arrives; only the history and the 10 s fan stall timer are fed by a
+one-second sampler.
 After a service restart the history starts empty and the plot says so.
 
 Query parameters:

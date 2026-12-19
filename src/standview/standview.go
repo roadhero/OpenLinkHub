@@ -166,8 +166,6 @@ type View struct {
 
 	mu         sync.Mutex
 	start      time.Time
-	last       Input
-	sampleAt   time.Time // zero until the first sample
 	seenValid  bool
 	stalling   bool
 	stallSince time.Time
@@ -184,17 +182,14 @@ func New(now func() time.Time, source func() Input) *View {
 	return &View{now: now, source: source, start: now(), shownProbe: -1}
 }
 
-// Sample reads the source once and updates the history and the stall timer.
-// It is meant to be called once per second.
+// Sample reads the source once and updates what needs continuity: the
+// history and the stall timer. It is meant to be called once per second.
 func (v *View) Sample() {
 	in := v.source() // outside the lock: the source takes the driver's own lock
 	now := v.now()
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
-
-	v.last = in
-	v.sampleAt = now
 
 	live := in.Present && in.Online
 	fan, probe, shown := pickChannels(in)
@@ -235,36 +230,36 @@ func (v *View) Sample() {
 	}
 }
 
-// Status builds the document from the latest sample. Ages keep growing
-// between samples, so a hung sampler cannot make old values look fresh.
+// Status builds the document. The current values are read from the source
+// now, so they are as fresh as the driver's; only the history and the stall
+// timer come from the one-second sampler.
 func (v *View) Status() Status {
+	in := v.source() // outside the lock, as in Sample
 	now := v.now()
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	in := v.last
 	uptime := now.Sub(v.start)
 
-	// Driver times are aged against the driver clock at copy time, plus the
-	// time that has passed here since that copy was taken.
+	// Driver times are aged against the driver clock of the same copy, so
+	// no second clock enters an age.
 	reference := in.Now
 	if reference.IsZero() {
-		reference = v.sampleAt
-	}
-	var lag time.Duration
-	if !v.sampleAt.IsZero() {
-		lag = now.Sub(v.sampleAt)
+		reference = now
 	}
 	age := func(t time.Time) *int64 {
 		if t.IsZero() {
 			return nil
 		}
-		return ageMs(reference.Sub(t) + lag)
+		return ageMs(reference.Sub(t))
 	}
 
 	live := in.Present && in.Online
-	fan, probe, _ := pickChannels(in)
+	fan, probe, shown := pickChannels(in)
+	// For a moment after the shown probe changes, the sampler still holds the
+	// previous probe's history and last value.
+	sameProbe := shown < 0 || v.shownProbe < 0 || shown == v.shownProbe
 
 	status := Status{
 		V:               statusVersion,
@@ -290,7 +285,10 @@ func (v *View) Status() Status {
 			status.Probe.TempC = &temp
 		}
 	}
-	if v.hasTemp {
+	switch {
+	case status.Probe.TempC != nil:
+		status.Probe.LastValidTempC = status.Probe.TempC
+	case v.hasTemp && sameProbe:
 		temp := v.lastTemp
 		status.Probe.LastValidTempC = &temp
 	}
@@ -348,9 +346,10 @@ func (v *View) Status() Status {
 	// The cooling loop reports a lost probe only while it runs. A probe that
 	// has never given a reading is a fault in manual mode as well.
 	probeNeverSeen := probe == nil || probe.LastValidAt.IsZero()
-	stalled := v.stalling && status.Fan.Valid && v.sampleAt.Sub(v.stallSince) >= stallDelay
+	stalled := v.stalling && status.Fan.Valid && fan.Rpm == 0 && fan.Duty > 0 &&
+		now.Sub(v.stallSince) >= stallDelay
 	status.Faults = deriveFaults(faultFacts{
-		starting:   uptime < startWindow && !v.seenValid,
+		starting:   uptime < startWindow && !v.seenValid && !status.Fan.Valid && !status.Probe.Valid,
 		live:       live,
 		probeFault: status.Cooling.ProbeFault || probeNeverSeen,
 		fanStalled: stalled,
@@ -358,7 +357,7 @@ func (v *View) Status() Status {
 		anyStale:   status.Probe.Stale || status.Fan.Stale,
 	})
 
-	status.History = v.history(now)
+	status.History = v.history(now, sameProbe)
 	return status
 }
 
@@ -469,10 +468,15 @@ func (v *View) advance(index int64) {
 	}
 }
 
-func (v *View) history(now time.Time) HistoryStatus {
+// history returns the ring as of now. Without sameProbe the ring still holds
+// another probe's readings and an empty history is returned.
+func (v *View) history(now time.Time, sameProbe bool) HistoryStatus {
 	history := HistoryStatus{
 		StepMs: historyStep.Milliseconds(),
 		TempC:  make([]*float64, HistoryBuckets),
+	}
+	if !sameProbe {
+		return history
 	}
 	if !v.newestAt.IsZero() {
 		history.NewestAgeMs = ageMs(now.Sub(v.newestAt))

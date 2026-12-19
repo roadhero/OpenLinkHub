@@ -182,7 +182,8 @@ func TestNormalStatus(t *testing.T) {
 	if !status.Controller.Present || !status.Controller.Online {
 		t.Fatalf("controller = %+v", status.Controller)
 	}
-	wantMs(t, "controller.lastReadAgeMs", status.Controller.LastReadAgeMs, 400)
+	// Read at request time, 400 ms after the last sample.
+	wantMs(t, "controller.lastReadAgeMs", status.Controller.LastReadAgeMs, 0)
 
 	// The lowest channel of each kind wins, whatever the slice order.
 	if status.Probe.ChannelId == nil || *status.Probe.ChannelId != 2 {
@@ -200,11 +201,11 @@ func TestNormalStatus(t *testing.T) {
 	if status.Probe.Label != "Stand temperature" {
 		t.Fatalf("probe.label = %q", status.Probe.Label)
 	}
-	wantMs(t, "probe.ageMs", status.Probe.AgeMs, 400)
+	wantMs(t, "probe.ageMs", status.Probe.AgeMs, 0)
 	if !status.Fan.Valid || status.Fan.Rpm == nil || *status.Fan.Rpm != 1240 {
 		t.Fatalf("fan = %+v", status.Fan)
 	}
-	wantMs(t, "fan.ageMs", status.Fan.AgeMs, 400)
+	wantMs(t, "fan.ageMs", status.Fan.AgeMs, 0)
 	if !status.Duty.Known || status.Duty.Percent == nil || *status.Duty.Percent != 58 ||
 		!status.Duty.Confirmed || status.Duty.Source != SourceCurve {
 		t.Fatalf("duty = %+v", status.Duty)
@@ -220,7 +221,55 @@ func TestNormalStatus(t *testing.T) {
 	wantMs(t, "history.newestAgeMs", status.History.NewestAgeMs, 400)
 }
 
-func TestAgesKeepGrowingWhenSamplerStops(t *testing.T) {
+// The current values come from the source when the status is asked for, not
+// from the last one-second sample: the page must not lag the driver.
+func TestStatusReadsTheSourceAtRequestTime(t *testing.T) {
+	clock := newFakeClock()
+	source := newHealthySource(clock)
+	view := newView(clock, source)
+	run(view, clock, 20*time.Second)
+
+	// The speed loop publishes a fault between two samples.
+	clock.Advance(300 * time.Millisecond)
+	source.coolingState = "probe_unavailable"
+	source.fallbackDuty = 100
+	source.duty = 100
+	source.rpm = 2186
+	source.dutyAt = clock.Now()
+	status := view.Status()
+
+	wantFaults(t, status, FaultProbeUnavailable)
+	if status.Duty.Source != SourceFallback || status.Duty.Percent == nil || *status.Duty.Percent != 100 {
+		t.Fatalf("duty = %+v, want the fallback duty just published", status.Duty)
+	}
+	if status.Fan.Rpm == nil || *status.Fan.Rpm != 2186 {
+		t.Fatalf("fan = %+v, want the reading at request time", status.Fan)
+	}
+	wantMs(t, "fan.ageMs", status.Fan.AgeMs, 0)
+	wantMs(t, "controller.lastReadAgeMs", status.Controller.LastReadAgeMs, 0)
+	wantMs(t, "duty.ageMs", status.Duty.AgeMs, 0)
+}
+
+// The first status after start must not wait for a sample to stop saying
+// "starting" once the controller reads.
+func TestStatusBeforeFirstSampleSeesTheController(t *testing.T) {
+	clock := newFakeClock()
+	source := newHealthySource(clock)
+	view := newView(clock, source)
+
+	status := view.Status()
+	wantFaults(t, status)
+	if status.Probe.TempC == nil || *status.Probe.TempC != 35.8 {
+		t.Fatalf("probe = %+v", status.Probe)
+	}
+	if status.Probe.LastValidTempC == nil || *status.Probe.LastValidTempC != 35.8 {
+		t.Fatalf("probe.lastValidTempC = %v, want the live value", status.Probe.LastValidTempC)
+	}
+}
+
+// Only the sampler fills the history. When it stops, the history ages while
+// the current values stay as fresh as the source.
+func TestHistoryAgesWhenSamplerStops(t *testing.T) {
 	clock := newFakeClock()
 	source := newHealthySource(clock)
 	view := newView(clock, source)
@@ -229,10 +278,31 @@ func TestAgesKeepGrowingWhenSamplerStops(t *testing.T) {
 	clock.Advance(30 * time.Second) // no Sample in between
 	status := view.Status()
 
-	wantMs(t, "probe.ageMs", status.Probe.AgeMs, 30000)
-	wantMs(t, "fan.ageMs", status.Fan.AgeMs, 30000)
-	wantMs(t, "controller.lastReadAgeMs", status.Controller.LastReadAgeMs, 30000)
 	wantMs(t, "history.newestAgeMs", status.History.NewestAgeMs, 30000)
+	if status.History.TempC[HistoryBuckets-1] != nil {
+		t.Fatal("the current bucket must stay empty without a sample")
+	}
+	wantMs(t, "probe.ageMs", status.Probe.AgeMs, 0)
+}
+
+// A stall still needs ten seconds of samples; a status request in between
+// neither starts nor shortens the timer, and a turning fan clears it at once.
+func TestFanStallUsesSampledTimerAndFreshReading(t *testing.T) {
+	clock := newFakeClock()
+	source := newHealthySource(clock)
+	view := newView(clock, source)
+	run(view, clock, 20*time.Second)
+
+	source.rpm = 0
+	clock.Advance(30 * time.Second) // no samples: the timer never started
+	wantFaults(t, view.Status())
+
+	run(view, clock, 11*time.Second)
+	wantFaults(t, view.Status(), FaultFanStalled)
+
+	source.rpm = 700 // turning again, not sampled yet
+	clock.Advance(200 * time.Millisecond)
+	wantFaults(t, view.Status())
 }
 
 func TestHistoryBucketRollOver(t *testing.T) {
@@ -367,6 +437,7 @@ func TestHistoryClearsAfterLongPause(t *testing.T) {
 func TestRestartStartsWithEmptyRing(t *testing.T) {
 	clock := newFakeClock()
 	source := newHealthySource(clock)
+	source.online = false // the first poll has not succeeded yet
 	view := newView(clock, source)
 
 	status := view.Status() // before any sample
@@ -988,5 +1059,31 @@ func TestHistoryKeptAcrossMissingController(t *testing.T) {
 	history := view.Status().History.TempC
 	if history[HistoryBuckets-8] == nil {
 		t.Fatal("readings from before the gap must still be in the history")
+	}
+}
+
+// Between the moment the curve is bound to another probe and the next sample,
+// the previous probe's history and last value must not be shown for the new one.
+func TestStatusHidesPreviousProbeUntilSampled(t *testing.T) {
+	clock := newFakeClock()
+	source := newHealthySource(clock)
+	view := newView(clock, source)
+	run(view, clock, 60*time.Second)
+
+	source.sensor = 5 // nothing fitted there; not sampled yet
+	source.coolingState = "probe_unavailable"
+	clock.Advance(200 * time.Millisecond)
+	status := view.Status()
+
+	if status.Probe.LastValidTempC != nil {
+		t.Fatalf("probe.lastValidTempC = %v, a reading of the previous probe", *status.Probe.LastValidTempC)
+	}
+	for i, value := range status.History.TempC {
+		if value != nil {
+			t.Fatalf("history bucket %d = %v, a reading of the previous probe", i, *value)
+		}
+	}
+	if status.History.NewestAgeMs != nil {
+		t.Fatalf("history.newestAgeMs = %d, want null", *status.History.NewestAgeMs)
 	}
 }
