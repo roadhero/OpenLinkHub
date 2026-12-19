@@ -11,6 +11,7 @@ import (
 // fakePi is a Raspberry Pi with real state: tests set the fields and every
 // read returns a fresh copy.
 type fakePi struct {
+	host     bool // the hwmon devices exist; implied by readable
 	readable bool // false: the pass reads nothing at all
 	hasTemp  bool
 	tempC    float64
@@ -29,9 +30,9 @@ func newHealthyPi() *fakePi {
 func (p *fakePi) Read() (PiReading, bool) {
 	p.reads++
 	if !p.readable {
-		return PiReading{}, false
+		return PiReading{Host: p.host}, false
 	}
-	reading := PiReading{}
+	reading := PiReading{Host: true}
 	if p.hasTemp {
 		temp := p.tempC
 		reading.TempC = &temp
@@ -425,4 +426,40 @@ func TestPiAndStandFaultsAreIndependent(t *testing.T) {
 
 func bytesContain(raw []byte, text string) bool {
 	return strings.Contains(string(raw), text)
+}
+
+// The devices exist but nothing can be read from them: this is a Pi with a
+// problem, not a host without the sensors, and the band must say so.
+func TestPiHostWithUnreadableSensors(t *testing.T) {
+	clock := newFakeClock()
+	pi := &fakePi{host: true}
+	monitor := NewPiMonitor(clock.Now, pi.Read)
+
+	runPi(monitor, clock, 15*time.Second) // known as a Pi since +1 s: 14 s so far
+	if status := monitor.Status(); status != nil {
+		t.Fatalf("pi status = %+v, want nothing yet inside the 15 s start window", status)
+	}
+
+	runPi(monitor, clock, time.Second)
+	status := monitor.Status()
+	wantPiFaults(t, status, FaultPiUnavailable)
+	if status.AgeMs != nil || status.Cpu.TempC != nil || status.Fan.Rpm != nil || status.Pwm.Raw != nil {
+		t.Fatalf("status = %+v, want nulls: nothing was ever read", status)
+	}
+
+	*pi = *newHealthyPi()
+	runPi(monitor, clock, time.Second)
+	wantPiFaults(t, monitor.Status())
+}
+
+// Once a Pi, always a Pi: devices that vanish later do not hide the band.
+func TestPiHostStaysKnownWhenDevicesVanish(t *testing.T) {
+	clock := newFakeClock()
+	pi := &fakePi{host: true}
+	monitor := NewPiMonitor(clock.Now, pi.Read)
+	runPi(monitor, clock, 2*time.Second)
+
+	pi.host = false
+	runPi(monitor, clock, 20*time.Second)
+	wantPiFaults(t, monitor.Status(), FaultPiUnavailable)
 }

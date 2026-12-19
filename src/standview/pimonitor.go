@@ -27,6 +27,8 @@ const (
 
 	piStallDelay       = 10 * time.Second
 	piUnavailableAfter = 60 * time.Second
+	// How long a Pi whose sensors have never answered is given to start.
+	piStartWindow = 15 * time.Second
 )
 
 // PiStatus is the Raspberry Pi's own readings in the status document.
@@ -60,6 +62,8 @@ type PiMonitor struct {
 	read func() (PiReading, bool)
 
 	mu         sync.Mutex
+	host       bool // the sensor devices have been seen: this is a Pi
+	hostSince  time.Time
 	seen       bool // a reading has arrived at least once
 	last       PiReading
 	lastAt     time.Time
@@ -80,12 +84,17 @@ func NewPiMonitor(now func() time.Time, read func() (PiReading, bool)) *PiMonito
 func (m *PiMonitor) Sample() {
 	reading, ok := m.read() // outside the lock: a slow read must not hold up Status
 	now := m.now()
-	if !ok {
-		return
-	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if (ok || reading.Host) && !m.host {
+		m.host = true
+		m.hostSince = now
+	}
+	if !ok {
+		return
+	}
 
 	m.seen = true
 	m.last = reading
@@ -119,8 +128,10 @@ func (m *PiMonitor) Sample() {
 	}
 }
 
-// Status returns the Pi part of the status document, or nil when no reading
-// has ever arrived: on a host without these sensors there is nothing to show.
+// Status returns the Pi part of the status document, or nil on a host that
+// has never had these sensors: there is nothing to show. A host that has the
+// devices is a Pi even while nothing can be read from them, and says so once
+// they have had time to start.
 func (m *PiMonitor) Status() *PiStatus {
 	now := m.now()
 
@@ -128,7 +139,10 @@ func (m *PiMonitor) Status() *PiStatus {
 	defer m.mu.Unlock()
 
 	if !m.seen {
-		return nil
+		if !m.host || now.Sub(m.hostSince) < piStartWindow {
+			return nil
+		}
+		return &PiStatus{Faults: []string{FaultPiUnavailable}}
 	}
 
 	age := now.Sub(m.lastAt)

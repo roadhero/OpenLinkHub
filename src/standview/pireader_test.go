@@ -242,3 +242,33 @@ func TestPiReaderRejectsImplausibleValues(t *testing.T) {
 		})
 	}
 }
+
+func TestPiReaderReportsThePiHost(t *testing.T) {
+	t.Run("devices present but unreadable", func(t *testing.T) {
+		tree := newHwmonTree(t)
+		tree.device("0", "cpu_thermal", nil)
+		tree.device("1", "pwmfan", map[string]string{"fan1_input": "", "pwm1": "x\n"})
+		reading, ok := NewPiReader(tree.root).Read()
+		if ok || !reading.Host {
+			t.Fatalf("reading = %+v ok %v, want a Pi host with nothing readable", reading, ok)
+		}
+	})
+
+	t.Run("fan device only", func(t *testing.T) {
+		tree := newHwmonTree(t)
+		tree.device("4", "pwmfan", map[string]string{"fan1_input": "900\n", "pwm1": "80\n"})
+		reading, ok := NewPiReader(tree.root).Read()
+		if !ok || !reading.Host {
+			t.Fatalf("reading = %+v ok %v, want a Pi host with fan values", reading, ok)
+		}
+	})
+
+	t.Run("neither device", func(t *testing.T) {
+		tree := newHwmonTree(t)
+		tree.device("0", "coretemp", map[string]string{"temp1_input": "40000\n"})
+		reading, ok := NewPiReader(tree.root).Read()
+		if ok || reading.Host {
+			t.Fatalf("reading = %+v ok %v, want no Pi host", reading, ok)
+		}
+	})
+}
