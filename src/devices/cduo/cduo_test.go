@@ -296,3 +296,24 @@ func TestGetLedDevices_ReadError(t *testing.T) {
 		t.Errorf("LED channels = %d, want 0", len(d.internalLedDevices))
 	}
 }
+
+// The speed loop reads probe temperatures through this helper, so a saved
+// curve that points at a channel which is absent, or is not a probe, must
+// read as 0 (unavailable) instead of dereferencing a missing entry.
+func TestGetTemperatureProbeTemperature_AbsentOrFanChannelIsZero(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+	d.getDeviceData()
+
+	if got := d.getTemperatureProbeTemperature(3); got != 0 {
+		t.Errorf("absent channel = %v, want 0", got)
+	}
+	if got := d.getTemperatureProbeTemperature(0); got != 0 {
+		t.Errorf("fan channel = %v, want 0", got)
+	}
+	if got := d.getTemperatureProbeTemperature(2); got != float32(31.7) {
+		t.Errorf("probe channel = %v, want 31.7", got)
+	}
+}
