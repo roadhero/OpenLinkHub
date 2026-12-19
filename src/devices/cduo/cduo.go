@@ -2312,14 +2312,20 @@ func (d *Device) saveDeviceProfile() {
 	d.deviceLock.Lock()
 	defer d.deviceLock.Unlock()
 
+	// Late discovery can swap the channel map at any time, so every read
+	// below uses the map as it is now
+	d.stateMu.RLock()
+	devices := d.Devices
+	d.stateMu.RUnlock()
+
 	noOverride := false
 	var defaultBrightness = uint8(100)
 	profilePath := pwd + "/database/profiles/" + d.Serial + ".json"
 
-	speedProfiles := make(map[int]string, len(d.Devices))
-	rgbProfiles := make(map[int]string, len(d.Devices))
-	labels := make(map[int]string, len(d.Devices))
-	rgbLabels := make(map[int]string, len(d.Devices))
+	speedProfiles := make(map[int]string, len(devices))
+	rgbProfiles := make(map[int]string, len(devices))
+	labels := make(map[int]string, len(devices))
+	rgbLabels := make(map[int]string, len(devices))
 	rgbOverride := make(map[int]map[int]RGBOverride, len(d.RgbDevices))
 	commanderDuoOverride := make(map[int]CommanderDuoOverride, len(d.RgbDevices))
 	rgbProbes := make(map[int]int, len(d.RgbDevices))
@@ -2330,7 +2336,7 @@ func (d *Device) saveDeviceProfile() {
 		noOverride = true
 	}
 
-	for _, device := range d.Devices {
+	for _, device := range devices {
 		if device.IsTemperatureProbe {
 			continue
 		}
@@ -2343,7 +2349,7 @@ func (d *Device) saveDeviceProfile() {
 	// Keep saved speed profiles of channels that are not detected right now
 	if d.DeviceProfile != nil {
 		for channelId, speedProfile := range d.DeviceProfile.SpeedProfiles {
-			if _, ok := d.Devices[channelId]; !ok {
+			if _, ok := devices[channelId]; !ok {
 				speedProfiles[channelId] = speedProfile
 			}
 		}
@@ -2427,14 +2433,14 @@ func (d *Device) saveDeviceProfile() {
 		}
 	}
 
-	for _, device := range d.Devices {
+	for _, device := range devices {
 		labels[device.ChannelId] = device.Label
 	}
 
 	// Keep saved labels of channels that are not detected right now
 	if d.DeviceProfile != nil {
 		for channelId, label := range d.DeviceProfile.Labels {
-			if _, ok := d.Devices[channelId]; !ok {
+			if _, ok := devices[channelId]; !ok {
 				labels[channelId] = label
 			}
 		}
@@ -2466,7 +2472,7 @@ func (d *Device) saveDeviceProfile() {
 			minTemps[device.ChannelId] = 20
 			maxTemps[device.ChannelId] = 60
 		}
-		for _, device := range d.Devices {
+		for _, device := range devices {
 			labels[device.ChannelId] = "Set Label"
 		}
 

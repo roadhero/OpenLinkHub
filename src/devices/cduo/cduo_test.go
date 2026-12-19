@@ -1096,3 +1096,36 @@ func TestDevice_JSONCarriesFreshnessAndDuty(t *testing.T) {
 		t.Errorf("fan duty = %d confirmed %v, want 70 confirmed", fan.Duty, fan.DutyConfirmed)
 	}
 }
+
+// Run with -race: a profile save reads the channel map while late discovery
+// swaps it. The save has to work from one consistent copy of the map.
+func TestSaveDeviceProfile_ConcurrentWithDiscovery(t *testing.T) {
+	useProfileDirectory(t)
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	d.getDevices()
+	d.saveDeviceProfile()
+
+	late := []*Devices{d.newFan(1), d.newProbe(0, 2), d.newProbe(1, 3)}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i, device := range late {
+			d.addDevice(i+1, device)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			d.saveDeviceProfile()
+		}
+	}()
+	wg.Wait()
+
+	d.saveDeviceProfile()
+	if got := len(d.DeviceProfile.Labels); got != 4 {
+		t.Errorf("saved labels = %d, want 4", got)
+	}
+}
