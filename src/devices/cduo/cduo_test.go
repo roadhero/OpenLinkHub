@@ -1,12 +1,14 @@
 package cduo
 
 import (
+	"OpenLinkHub/src/common"
 	"OpenLinkHub/src/config"
 	"OpenLinkHub/src/logger"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -394,5 +396,87 @@ func TestSetSpeed_AfterExit(t *testing.T) {
 	}
 	if len(hub.speedWrites) != 0 {
 		t.Errorf("speed writes = %d, want 0", len(hub.speedWrites))
+	}
+}
+
+// useProfileDirectory points the driver at an empty profile directory for
+// the duration of one test and returns the path of the device's profile.
+func useProfileDirectory(t *testing.T) string {
+	t.Helper()
+	previous := pwd
+	pwd = t.TempDir()
+	t.Cleanup(func() { pwd = previous })
+
+	directory := filepath.Join(pwd, "database", "profiles")
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatalf("unable to create profile directory: %v", err)
+	}
+	return filepath.Join(directory, testSerial+".json")
+}
+
+func TestSaveDeviceProfile_KeepsAbsentChannel(t *testing.T) {
+	profilePath := useProfileDirectory(t)
+	saved := &DeviceProfile{
+		Active:        true,
+		Path:          profilePath,
+		Product:       "COMMANDER DUO",
+		Serial:        testSerial,
+		SpeedProfiles: map[int]string{0: "Stand"},
+		Labels:        map[int]string{0: "Stand fan", 2: "Stand temperature"},
+	}
+	if err := common.SaveJsonData(profilePath, saved); err != nil {
+		t.Fatalf("unable to write profile: %v", err)
+	}
+
+	// A boot where the hub reports neither the fan nor the probe
+	d, _, _ := newTestDevice()
+	d.loadDeviceProfiles()
+	if got := d.getDevices(); got != 0 {
+		t.Fatalf("getDevices() = %d, want 0", got)
+	}
+	d.saveDeviceProfile()
+
+	// The next boot reads the profile back from disk
+	next, _, _ := newTestDevice()
+	next.loadDeviceProfiles()
+	if next.DeviceProfile == nil {
+		t.Fatal("no device profile after reload")
+	}
+	if got := next.DeviceProfile.SpeedProfiles[0]; got != "Stand" {
+		t.Errorf("speed profile of channel 0 = %q, want \"Stand\"", got)
+	}
+	if got := next.DeviceProfile.Labels[0]; got != "Stand fan" {
+		t.Errorf("label of channel 0 = %q, want \"Stand fan\"", got)
+	}
+	if got := next.DeviceProfile.Labels[2]; got != "Stand temperature" {
+		t.Errorf("label of channel 2 = %q, want \"Stand temperature\"", got)
+	}
+}
+
+func TestSaveDeviceProfile_DetectedChannelOverridesSaved(t *testing.T) {
+	profilePath := useProfileDirectory(t)
+	saved := &DeviceProfile{
+		Active:  true,
+		Path:    profilePath,
+		Product: "COMMANDER DUO",
+		Serial:  testSerial,
+		Labels:  map[int]string{0: "Old label", 1: "Second fan"},
+	}
+	if err := common.SaveJsonData(profilePath, saved); err != nil {
+		t.Fatalf("unable to write profile: %v", err)
+	}
+
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	d.loadDeviceProfiles()
+	d.getDevices()
+	d.Devices[0].Label = "New label"
+	d.saveDeviceProfile()
+
+	if got := d.DeviceProfile.Labels[0]; got != "New label" {
+		t.Errorf("label of detected channel 0 = %q, want \"New label\"", got)
+	}
+	if got := d.DeviceProfile.Labels[1]; got != "Second fan" {
+		t.Errorf("label of absent channel 1 = %q, want \"Second fan\"", got)
 	}
 }

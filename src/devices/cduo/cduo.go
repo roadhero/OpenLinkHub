@@ -2247,6 +2247,15 @@ func (d *Device) saveDeviceProfile() {
 		speedProfiles[device.ChannelId] = device.Profile
 	}
 
+	// Keep saved speed profiles of channels that are not detected right now
+	if d.DeviceProfile != nil {
+		for channelId, speedProfile := range d.DeviceProfile.SpeedProfiles {
+			if _, ok := d.Devices[channelId]; !ok {
+				speedProfiles[channelId] = speedProfile
+			}
+		}
+	}
+
 	for _, device := range d.RgbDevices {
 		if device.LedChannels > 0 {
 			rgbProfiles[device.ChannelId] = device.RGB
@@ -2327,6 +2336,15 @@ func (d *Device) saveDeviceProfile() {
 
 	for _, device := range d.Devices {
 		labels[device.ChannelId] = device.Label
+	}
+
+	// Keep saved labels of channels that are not detected right now
+	if d.DeviceProfile != nil {
+		for channelId, label := range d.DeviceProfile.Labels {
+			if _, ok := d.Devices[channelId]; !ok {
+				labels[channelId] = label
+			}
+		}
 	}
 
 	deviceProfile := &DeviceProfile{
