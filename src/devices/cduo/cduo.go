@@ -201,6 +201,9 @@ type Devices struct {
 	DutyConfirmed      bool  `json:"dutyConfirmed"` // The hub acknowledged the last requested speed
 	lastValid          time.Time
 	dutyAt             time.Time
+	CoolingState       string  `json:"coolingState"` // ok, probe_unavailable or manual; empty for probes and before the first speed loop pass
+	CoolingTemp        float32 `json:"coolingTemp"`  // Temperature the requested speed was derived from, 0 while on the fallback speed
+	fallbackDuty       int
 }
 
 // hidDevice is the part of the HID handle the driver uses
@@ -253,6 +256,7 @@ type Device struct {
 	UpdatedAt          int64 `json:"updatedAt"` // Unix ms of the last poll where every read succeeded, 0 = never
 	lastRead           time.Time
 	stateMu            sync.RWMutex // Guards channel readings, duty, timestamps and the Devices map swap for Snapshot
+	coolingManual      bool
 }
 
 // Init will initialize a new device
@@ -310,6 +314,7 @@ func Init(vendorId, productId uint16, serial, path string) *common.Device {
 		fmt.Println(
 			fmt.Sprintf("[%s [%s]] Manual flag enabled. Process will not monitor temperature or adjust fan speed.", d.Serial, d.Product),
 		)
+		d.setCoolingManual()
 	} else {
 		d.updateDeviceSpeed()
 	}
@@ -2237,6 +2242,9 @@ func (d *Device) addDevice(channelId int, device *Devices) {
 	devices[channelId] = device
 
 	d.stateMu.Lock()
+	if d.coolingManual && device.HasSpeed {
+		device.CoolingState = coolingStateManual
+	}
 	d.Devices = devices
 	d.stateMu.Unlock()
 }
@@ -2598,7 +2606,7 @@ func (d *Device) setSpeed(data map[int]byte, mode uint8) (confirmed bool) {
 func (d *Device) updateDeviceSpeed() {
 	d.timerSpeed = time.NewTicker(time.Duration(temperaturePullingInterval) * time.Millisecond)
 	go func() {
-		state := d.newCoolingTickState()
+		state := newCoolingTickState()
 		for {
 			select {
 			case <-d.timerSpeed.C:
@@ -2613,37 +2621,64 @@ func (d *Device) updateDeviceSpeed() {
 
 // coolingTickState is what the speed loop keeps between ticks
 type coolingTickState struct {
-	tmp    map[int]string
-	speeds map[int]byte
+	channels map[int]*coolingChannel
+	profiles map[int]string // Profile each channel was last driven by
+	speeds   map[int]byte   // Last requested speed per channel
 }
 
 // newCoolingTickState will return the speed loop state at start
-func (d *Device) newCoolingTickState() *coolingTickState {
-	state := &coolingTickState{
-		tmp:    make(map[int]string),
-		speeds: map[int]byte{},
+func newCoolingTickState() *coolingTickState {
+	return &coolingTickState{
+		channels: map[int]*coolingChannel{},
+		profiles: map[int]string{},
+		speeds:   map[int]byte{},
 	}
-
-	for _, device := range d.Devices {
-		if device.IsTemperatureProbe {
-			continue
-		}
-		state.speeds[device.ChannelId] = byte(defaultSpeedValue)
-	}
-	return state
 }
 
-// coolingTick will run one pass of the speed loop over every fan channel
+// coolingTick will run one pass of the speed loop over every fan channel.
+// Speeds that are due go out in a single write after the pass.
 func (d *Device) coolingTick(state *coolingTickState, graph bool) {
+	now := d.now()
+
+	// Copy what the pass needs, so no sensor or device I/O happens under the lock
+	type fanChannel struct {
+		id           int
+		name         string
+		profile      string
+		pump         bool
+		coolingState string
+	}
+	d.stateMu.RLock()
+	fans := make([]fanChannel, 0, len(d.Devices))
 	for _, device := range d.Devices {
 		if device.HasTemps {
 			continue // Temperature probes
 		}
+		fans = append(fans, fanChannel{
+			id:           device.ChannelId,
+			name:         device.Name,
+			profile:      device.Profile,
+			pump:         device.ContainsPump,
+			coolingState: device.CoolingState,
+		})
+	}
+	d.stateMu.RUnlock()
+	sort.Slice(fans, func(i, j int) bool {
+		return fans[i].id < fans[j].id
+	})
 
+	decisions := make(map[int]coolingDecision, len(fans))
+	pending := map[int]byte{}
+
+	for _, fan := range fans {
 		// Per channel, so a sensor type without a source here does not pick up
 		// the temperature another channel just read
 		var temp float32 = 0
-		profiles := temperatures.GetTemperatureProfile(device.Profile)
+
+		// Only the hub's own probes can be told apart from a missing reading
+		valid := true
+
+		profiles := temperatures.GetTemperatureProfile(fan.profile)
 		if profiles == nil {
 			profiles = temperatures.GetTemperatureProfile("Normal")
 		}
@@ -2685,7 +2720,7 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 				if strings.HasPrefix(profiles.Device, i2cPrefix) {
 					temp = temperatures.GetMemoryTemperature(profiles.ChannelId)
 				} else {
-					temp = d.getTemperatureProbeTemperature(profiles.ChannelId)
+					temp, valid = d.coolingProbeSample(profiles.ChannelId, now)
 				}
 
 				if temp == 0 {
@@ -2776,94 +2811,66 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 			}
 		}
 
-		// All temps failed, default to 50
-		if temp == 0 {
+		// All temps failed, default to 50. A probe of this hub that is not
+		// valid is left to the fallback speed instead.
+		if valid && temp == 0 {
 			temp = 50
 		}
 
-		if graph {
-			pumpValue := temperatures.Interpolate(profiles.Points[0], temp)
-			fansValue := temperatures.Interpolate(profiles.Points[1], temp)
+		// A newly assigned profile starts over: no hysteresis or probe fault
+		// carried from the old one, and its speed is written at once
+		channel, ok := state.channels[fan.id]
+		if !ok || state.profiles[fan.id] != fan.profile {
+			channel = &coolingChannel{}
+			state.channels[fan.id] = channel
+			state.profiles[fan.id] = fan.profile
+		}
+		prev, ok := state.speeds[fan.id]
+		if !ok {
+			prev = byte(defaultSpeedValue)
+		}
 
-			pump := int(math.Round(float64(pumpValue)))
-			fans := int(math.Round(float64(fansValue)))
+		decision := channel.decide(now, profiles, graph, fan.pump, temp, valid, prev)
+		state.speeds[fan.id] = decision.duty
+		decisions[fan.id] = decision
+		if decision.write {
+			pending[fan.id] = decision.duty
+		}
 
-			// Failsafe
-			if fans < 20 && !profiles.ZeroRpm {
-				fans = 20
+		if decision.state != fan.coolingState {
+			if decision.fallback {
+				logger.Log(logger.Fields{"serial": d.Serial, "channelId": fan.id, "probeChannelId": profiles.ChannelId, "speed": decision.duty}).Warn("Temperature probe unavailable. Fan is set to the fallback speed")
+			} else if fan.coolingState == coolingStateProbeUnavailable {
+				logger.Log(logger.Fields{"serial": d.Serial, "channelId": fan.id, "probeChannelId": profiles.ChannelId}).Info("Temperature probe is available again. Fan follows its profile")
 			}
+		}
 
-			if device.ContainsPump {
-				if pump < 50 {
-					pump = 70
-				}
-			} else {
-				if pump < 20 {
-					pump = 30
-				}
-			}
-			if pump > 100 {
-				pump = 100
-			}
-			if fans > 100 {
-				fans = 100
-			}
+		if d.Debug {
+			logger.Log(logger.Fields{"serial": d.Serial, "speed": decision.duty, "temp": temp, "effective": decision.temp, "state": decision.state, "device": fan.name, "zeroRpm": profiles.ZeroRpm}).Info("updateDeviceSpeed()")
+		}
+	}
 
-			cp := fmt.Sprintf("%s-%d-%f", device.Profile, device.ChannelId, temp)
-			if ok := state.tmp[device.ChannelId]; ok != cp {
-				state.tmp[device.ChannelId] = cp
-				if device.ContainsPump {
-					state.speeds[device.ChannelId] = byte(pump)
-				} else {
-					state.speeds[device.ChannelId] = byte(fans)
-				}
-				if !d.setSpeed(state.speeds, 0) {
-					// Not applied, try again on the next tick
-					delete(state.tmp, device.ChannelId)
-				}
-			}
+	// Published before the write, so a slow or failed write does not hide a fault
+	d.stateMu.Lock()
+	for channelId, decision := range decisions {
+		device, ok := d.Devices[channelId]
+		if !ok {
+			continue
+		}
+		device.CoolingState = decision.state
+		device.CoolingTemp = decision.temp
+		device.fallbackDuty = 0
+		if decision.fallback {
+			device.fallbackDuty = int(decision.duty)
+		}
+	}
+	d.stateMu.Unlock()
 
-			if d.Debug {
-				logger.Log(logger.Fields{"serial": d.Serial, "pump": pump, "fans": fans, "temp": temp, "device": device.Name, "zeroRpm": profiles.ZeroRpm}).Info("updateDeviceSpeed()")
-			}
-		} else {
-			for i := 0; i < len(profiles.Profiles); i++ {
-				profile := profiles.Profiles[i]
-				minimum := profile.Min + 0.1
-				if common.InBetween(temp, minimum, profile.Max) {
-					cp := fmt.Sprintf("%s-%d-%d-%d-%d", device.Profile, device.ChannelId, profile.Id, profile.Fans, profile.Pump)
-					if ok := state.tmp[device.ChannelId]; ok != cp {
-						state.tmp[device.ChannelId] = cp
-
-						// Validation
-						if profile.Mode < 0 || profile.Mode > 1 {
-							profile.Mode = 0
-						}
-
-						if profile.Fans < 20 && !profiles.ZeroRpm {
-							profile.Fans = 20
-						}
-
-						if profile.Pump < 50 {
-							profile.Pump = 50
-						}
-
-						if profile.Pump > 100 {
-							profile.Pump = 100
-						}
-
-						if device.ContainsPump {
-							state.speeds[device.ChannelId] = byte(profile.Pump)
-						} else {
-							state.speeds[device.ChannelId] = byte(profile.Fans)
-						}
-						if !d.setSpeed(state.speeds, 0) {
-							// Not applied, try again on the next tick
-							delete(state.tmp, device.ChannelId)
-						}
-					}
-				}
-			}
+	// One attempt per tick. A speed is marked as written only when the device
+	// acknowledged it, so a failed write is tried again on the next tick.
+	if len(pending) > 0 && d.setSpeed(pending, 0) {
+		for channelId, speed := range pending {
+			state.channels[channelId].wrote(speed, now)
 		}
 	}
 }

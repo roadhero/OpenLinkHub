@@ -19,8 +19,8 @@ type ChannelSnapshot struct {
 	Duty          int       // last requested percent, -1 unknown
 	DutyConfirmed bool      // the hub acknowledged that request
 	DutyAt        time.Time // zero = never requested
-	CoolingState  string
-	FallbackDuty  int
+	CoolingState  string    // ok, probe_unavailable or manual; empty for probes and before the first speed loop pass
+	FallbackDuty  int       // speed requested while the probe is unavailable, 0 otherwise
 }
 
 // Snapshot is a copy of the device state taken at one instant
@@ -62,6 +62,8 @@ func (d *Device) Snapshot() Snapshot {
 			Duty:          int(device.Duty),
 			DutyConfirmed: device.DutyConfirmed,
 			DutyAt:        device.dutyAt,
+			CoolingState:  device.CoolingState,
+			FallbackDuty:  device.fallbackDuty,
 		}
 		if channel.Valid {
 			channel.Rpm = int(device.Rpm)

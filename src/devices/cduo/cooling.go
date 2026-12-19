@@ -205,3 +205,32 @@ func (c *coolingChannel) decide(now time.Time, p *temperatures.TemperatureProfil
 	decision.write = c.shouldWrite(decision.duty, now)
 	return decision
 }
+
+// coolingProbeSample will return the temperature of a probe channel of this
+// hub and whether it can drive a curve. A channel that does not exist or is
+// not a probe is not valid.
+func (d *Device) coolingProbeSample(channelId int, now time.Time) (float32, bool) {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+
+	probe, ok := d.Devices[channelId]
+	if !ok || !probe.IsTemperatureProbe {
+		return 0, false
+	}
+	maxAge := time.Duration(deviceStaleInterval) * time.Millisecond
+	return probe.Temperature, coolingSampleValid(now, probe.lastValid, probe.Temperature, maxAge)
+}
+
+// setCoolingManual will mark every fan channel, and any fan found later, as
+// not driven by the speed loop
+func (d *Device) setCoolingManual() {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
+	d.coolingManual = true
+	for _, device := range d.Devices {
+		if device.HasSpeed {
+			device.CoolingState = coolingStateManual
+		}
+	}
+}

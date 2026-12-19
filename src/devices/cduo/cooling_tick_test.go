@@ -2,6 +2,8 @@ package cduo
 
 import (
 	"OpenLinkHub/src/temperatures"
+	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 )
@@ -78,7 +80,7 @@ func TestCoolingTick_GraphProfileFollowsProbe(t *testing.T) {
 	coolingUseProfile(t, "CoolGraph", coolingProbeProfile())
 	d, hub, clock := newCoolingTickDevice(1)
 	d.Devices[0].Profile = "CoolGraph"
-	state := d.newCoolingTickState()
+	state := newCoolingTickState()
 
 	steps := []struct {
 		tenths int16
@@ -105,7 +107,7 @@ func TestCoolingTick_StepProfileFollowsProbe(t *testing.T) {
 	coolingUseProfile(t, "CoolStep", coolingProbeProfile())
 	d, hub, clock := newCoolingTickDevice(1)
 	d.Devices[0].Profile = "CoolStep"
-	state := d.newCoolingTickState()
+	state := newCoolingTickState()
 
 	steps := []struct {
 		tenths int16
@@ -141,7 +143,7 @@ func TestCoolingTick_UnchangedTemperatureIsNotRewritten(t *testing.T) {
 	coolingUseProfile(t, "CoolGraph", coolingProbeProfile())
 	d, hub, clock := newCoolingTickDevice(1)
 	d.Devices[0].Profile = "CoolGraph"
-	state := d.newCoolingTickState()
+	state := newCoolingTickState()
 
 	for i := 0; i < 3; i++ {
 		coolingTickAfter(d, clock, state, true, 3*time.Second)
@@ -158,7 +160,7 @@ func TestCoolingTick_OtherSensorWithoutReadingAssumes50(t *testing.T) {
 	coolingUseProfile(t, "CoolMemory", coolingMemoryProfile(t))
 	d, hub, clock := newCoolingTickDevice(1)
 	d.Devices[0].Profile = "CoolMemory"
-	state := d.newCoolingTickState()
+	state := newCoolingTickState()
 
 	// No reading: the curve is evaluated at 50 degrees, its top point
 	coolingTickAfter(d, clock, state, true, 3*time.Second)
@@ -186,7 +188,7 @@ func TestCoolingTick_FansDoNotShareTemperature(t *testing.T) {
 	d.Devices[0].Profile = "CoolMemory"
 	d.Devices[1].Profile = "CoolUnsourced"
 	temperatures.SetMemoryTemperature(coolingTestMemoryChannel, 30)
-	state := d.newCoolingTickState()
+	state := newCoolingTickState()
 
 	coolingTickAfter(d, clock, state, true, 3*time.Second)
 
@@ -195,5 +197,355 @@ func TestCoolingTick_FansDoNotShareTemperature(t *testing.T) {
 	}
 	if got := d.Devices[1].Duty; got != 100 {
 		t.Fatalf("fan 1 duty = %d, want 100 (no reading, assumed 50 degrees)", got)
+	}
+}
+
+// coolingExpectChannel checks what Snapshot reports for one fan channel
+func coolingExpectChannel(t *testing.T, d *Device, channelId int, duty int, state string, fallbackDuty int) {
+	t.Helper()
+	channel := channelOf(t, d.Snapshot(), channelId)
+	if channel.Duty != duty || channel.CoolingState != state || channel.FallbackDuty != fallbackDuty {
+		t.Fatalf("channel %d: duty %d state %q fallback duty %d, want duty %d state %q fallback duty %d",
+			channelId, channel.Duty, channel.CoolingState, channel.FallbackDuty, duty, state, fallbackDuty)
+	}
+}
+
+// newCoolingFaultedDevice returns a one-fan device whose probe was pulled long
+// enough ago for the fan to be at the profile's fallback duty
+func newCoolingFaultedDevice(t *testing.T, profile temperatures.TemperatureProfileData) (*Device, *fakeHID, *fakeClock, *coolingTickState) {
+	t.Helper()
+	coolingUseProfile(t, "CoolFallback", profile)
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolFallback"
+	state := newCoolingTickState()
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 35, coolingStateOk, 0)
+
+	hub.probes[0].status = probeMissing
+	// The last valid reading is 3 s old: still inside the stale interval
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 35, coolingStateOk, 0)
+	// 6 s old: stale
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	return d, hub, clock, state
+}
+
+func TestCoolingTick_ProbePulledGoesToFallback(t *testing.T) {
+	profile := coolingProbeProfile()
+	profile.FallbackFans = 90
+	d, hub, _, _ := newCoolingFaultedDevice(t, profile)
+
+	if got := coolingLastSpeed(t, hub, 0); got != 90 {
+		t.Fatalf("fan duty written after the probe went stale = %d, want 90", got)
+	}
+	coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
+	if channel := channelOf(t, d.Snapshot(), 0); !channel.DutyConfirmed {
+		t.Fatal("fallback duty not confirmed")
+	}
+	if len(hub.speedWrites) != 2 {
+		t.Fatalf("speed writes = %d, want 2 (curve, then fallback)", len(hub.speedWrites))
+	}
+}
+
+func TestCoolingTick_ProbeReturnsAfter15s(t *testing.T) {
+	profile := coolingProbeProfile()
+	profile.FallbackFans = 90
+	d, hub, clock, state := newCoolingFaultedDevice(t, profile)
+
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 340}
+	// First valid tick, then 12 more seconds: not yet 15 s of valid samples
+	for i := 0; i < 5; i++ {
+		coolingTickAfter(d, clock, state, true, 3*time.Second)
+		coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
+	}
+	if len(hub.speedWrites) != 2 {
+		t.Fatalf("speed writes while recovering = %d, want 2", len(hub.speedWrites))
+	}
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 35, coolingStateOk, 0)
+	if got := coolingLastSpeed(t, hub, 0); got != 35 {
+		t.Fatalf("fan duty written after recovery = %d, want 35", got)
+	}
+}
+
+func TestCoolingTick_NoFallbackConfiguredAssumes50(t *testing.T) {
+	d, hub, _, _ := newCoolingFaultedDevice(t, coolingProbeProfile())
+
+	// The curve at the assumed 50 degrees is its top point
+	if got := coolingLastSpeed(t, hub, 0); got != 100 {
+		t.Fatalf("fan duty written after the probe went stale = %d, want 100", got)
+	}
+	coolingExpectChannel(t, d, 0, 100, coolingStateProbeUnavailable, 100)
+}
+
+func TestCoolingTick_MissingProbeChannelFallsBack(t *testing.T) {
+	tests := []struct {
+		name      string
+		channelId int
+	}{
+		{name: "channel does not exist", channelId: 5},
+		{name: "channel is a fan", channelId: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			profile := coolingProbeProfile()
+			profile.ChannelId = tt.channelId
+			profile.FallbackFans = 90
+			coolingUseProfile(t, "CoolMissing", profile)
+			d, hub, clock := newCoolingTickDevice(1)
+			d.Devices[0].Profile = "CoolMissing"
+			state := newCoolingTickState()
+
+			coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+			if got := coolingLastSpeed(t, hub, 0); got != 90 {
+				t.Fatalf("fan duty = %d, want the fallback duty 90", got)
+			}
+			coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
+		})
+	}
+}
+
+func TestCoolingTick_UnacknowledgedWriteIsRetriedNextTick(t *testing.T) {
+	coolingUseProfile(t, "CoolGraph", coolingProbeProfile())
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolGraph"
+	state := newCoolingTickState()
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+	// The hub takes the next speed write but never answers it
+	hub.probes[0].tenths = 440
+	hub.onSpeedWrite = func() { hub.readErr = errUSB }
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	if len(hub.speedWrites) != 2 {
+		t.Fatalf("speed writes in the failing tick = %d, want 2 (one attempt)", len(hub.speedWrites))
+	}
+	if channel := channelOf(t, d.Snapshot(), 0); channel.Duty != 75 || channel.DutyConfirmed {
+		t.Fatalf("after the failed write: duty %d confirmed %v, want 75 unconfirmed", channel.Duty, channel.DutyConfirmed)
+	}
+
+	hub.onSpeedWrite = nil
+	hub.readErr = nil
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	if len(hub.speedWrites) != 3 {
+		t.Fatalf("speed writes after the retry tick = %d, want 3", len(hub.speedWrites))
+	}
+	if channel := channelOf(t, d.Snapshot(), 0); channel.Duty != 75 || !channel.DutyConfirmed {
+		t.Fatalf("after the retry: duty %d confirmed %v, want 75 confirmed", channel.Duty, channel.DutyConfirmed)
+	}
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	if len(hub.speedWrites) != 3 {
+		t.Fatalf("speed writes after a confirmed retry = %d, want 3", len(hub.speedWrites))
+	}
+}
+
+func TestCoolingTick_ResendsUnchangedDutyAfter30s(t *testing.T) {
+	coolingUseProfile(t, "CoolGraph", coolingProbeProfile())
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolGraph"
+	state := newCoolingTickState()
+
+	// First write on the first tick, then nothing for the next 27 s
+	for i := 0; i < 10; i++ {
+		coolingTickAfter(d, clock, state, true, 3*time.Second)
+	}
+	if len(hub.speedWrites) != 1 {
+		t.Fatalf("speed writes in the first 27 s = %d, want 1", len(hub.speedWrites))
+	}
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	if len(hub.speedWrites) != 2 {
+		t.Fatalf("speed writes 30 s after the first = %d, want 2", len(hub.speedWrites))
+	}
+	if got := coolingLastSpeed(t, hub, 0); got != 35 {
+		t.Fatalf("re-sent duty = %d, want 35", got)
+	}
+
+	for i := 0; i < 10; i++ {
+		coolingTickAfter(d, clock, state, true, 3*time.Second)
+	}
+	if len(hub.speedWrites) != 3 {
+		t.Fatalf("speed writes after 60 s = %d, want 3", len(hub.speedWrites))
+	}
+}
+
+func TestCoolingTick_FirstTickWritesEveryFanThenOnlyChanges(t *testing.T) {
+	coolingUseProfile(t, "CoolGraph", coolingProbeProfile())
+	coolingUseProfile(t, "CoolMemory", coolingMemoryProfile(t))
+	temperatures.SetMemoryTemperature(coolingTestMemoryChannel, 44)
+	d, hub, clock := newCoolingTickDevice(2)
+	d.Devices[0].Profile = "CoolGraph"
+	d.Devices[1].Profile = "CoolMemory"
+	state := newCoolingTickState()
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	if len(hub.speedWrites) != 1 {
+		t.Fatalf("speed writes on the first tick = %d, want 1", len(hub.speedWrites))
+	}
+	speeds := speedsOf(t, hub.speedWrites[0])
+	if len(speeds) != 2 || speeds[0] != 35 || speeds[1] != 75 {
+		t.Fatalf("first tick wrote %v, want fan 0 at 35 and fan 1 at 75", speeds)
+	}
+
+	// Only fan 1's sensor moves: only fan 1 is written
+	temperatures.SetMemoryTemperature(coolingTestMemoryChannel, 34)
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	if len(hub.speedWrites) != 2 {
+		t.Fatalf("speed writes after one sensor moved = %d, want 2", len(hub.speedWrites))
+	}
+	speeds = speedsOf(t, hub.speedWrites[1])
+	if len(speeds) != 1 || speeds[1] != 35 {
+		t.Fatalf("second tick wrote %v, want only fan 1 at 35", speeds)
+	}
+}
+
+func TestCoolingTick_HysteresisHoldsDutyOnSmallFall(t *testing.T) {
+	profile := coolingProbeProfile()
+	profile.Hysteresis = 2
+	coolingUseProfile(t, "CoolHysteresis", profile)
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolHysteresis"
+	state := newCoolingTickState()
+
+	hub.probes[0].tenths = 440
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 75, coolingStateOk, 0)
+
+	// One degree down is inside the band: no change, no write
+	hub.probes[0].tenths = 430
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 75, coolingStateOk, 0)
+	if len(hub.speedWrites) != 1 {
+		t.Fatalf("speed writes after a fall inside the band = %d, want 1", len(hub.speedWrites))
+	}
+
+	// Four degrees down: the curve is followed two degrees behind, at 42
+	hub.probes[0].tenths = 400
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 65, coolingStateOk, 0)
+}
+
+func TestCoolingTick_OtherSensorNeverFaults(t *testing.T) {
+	profile := coolingMemoryProfile(t)
+	profile.FallbackFans = 90
+	coolingUseProfile(t, "CoolMemory", profile)
+	d, _, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolMemory"
+	state := newCoolingTickState()
+
+	// No reading from a sensor without validity information keeps the old
+	// behaviour: the curve at 50 degrees, not the fallback duty
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
+}
+
+func TestCoolingTick_StateInDeviceJSON(t *testing.T) {
+	coolingUseProfile(t, "CoolGraph", coolingProbeProfile())
+	d, _, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolGraph"
+	state := newCoolingTickState()
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+	encoded, err := json.Marshal(d.Devices[0])
+	if err != nil {
+		t.Fatalf("encode fan channel: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatalf("decode fan channel: %v", err)
+	}
+	if string(fields["coolingState"]) != `"ok"` || string(fields["coolingTemp"]) != "34" {
+		t.Fatalf("coolingState = %s coolingTemp = %s, want \"ok\" and 34", fields["coolingState"], fields["coolingTemp"])
+	}
+}
+
+func TestSetCoolingManual_MarksFansIncludingLateOnes(t *testing.T) {
+	d, hub, clock := newCoolingTickDevice(1)
+
+	d.setCoolingManual()
+
+	snapshot := d.Snapshot()
+	if got := channelOf(t, snapshot, 0).CoolingState; got != coolingStateManual {
+		t.Fatalf("fan state = %q, want manual", got)
+	}
+	if got := channelOf(t, snapshot, coolingTestProbeChannel).CoolingState; got != "" {
+		t.Fatalf("probe state = %q, want it empty", got)
+	}
+
+	hub.fans[1] = fakeFan{status: fanConnected, rpm: 800}
+	pollAfter(d, clock, time.Second)
+	if got := channelOf(t, d.Snapshot(), 1).CoolingState; got != coolingStateManual {
+		t.Fatalf("late fan state = %q, want manual", got)
+	}
+}
+
+// Run with -race: the speed loop, the poller and Snapshot share the channels.
+func TestCoolingTick_ConcurrentWithPollAndSnapshot(t *testing.T) {
+	profile := coolingProbeProfile()
+	profile.FallbackFans = 90
+	coolingUseProfile(t, "CoolGraph", profile)
+
+	d, hub, _ := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	d.getDevices()
+	d.Devices[0].Profile = "CoolGraph"
+	state := newCoolingTickState()
+
+	// The profile's probe is not there yet: the fan starts on the fallback speed
+	d.coolingTick(state, true)
+	coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			if i == 100 {
+				// The probe the profile points at appears while the loop runs
+				hub.probes[0] = fakeProbe{status: probeConnected, tenths: 340}
+			}
+			d.getDeviceData()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			d.coolingTick(state, true)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			d.Snapshot()
+		}
+	}()
+	wg.Wait()
+
+	// The clock did not move, so the probe has not been valid for 15 s yet
+	d.coolingTick(state, true)
+	coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
+	if _, ok := d.Devices[coolingTestProbeChannel]; !ok {
+		t.Fatal("probe was not registered while the loop ran")
+	}
+}
+
+func TestCoolingTick_ProfileChangeStartsOver(t *testing.T) {
+	profile := coolingProbeProfile()
+	profile.FallbackFans = 90
+	d, hub, clock, state := newCoolingFaultedDevice(t, profile)
+	coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
+
+	// A profile on another sensor owes nothing to the old profile's probe fault
+	coolingUseProfile(t, "CoolMemory", coolingMemoryProfile(t))
+	temperatures.SetMemoryTemperature(coolingTestMemoryChannel, 34)
+	d.Devices[0].Profile = "CoolMemory"
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+	coolingExpectChannel(t, d, 0, 35, coolingStateOk, 0)
+	if got := coolingLastSpeed(t, hub, 0); got != 35 {
+		t.Fatalf("fan duty after the profile change = %d, want 35", got)
 	}
 }
