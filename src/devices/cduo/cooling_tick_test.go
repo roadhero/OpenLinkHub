@@ -172,3 +172,28 @@ func TestCoolingTick_OtherSensorWithoutReadingAssumes50(t *testing.T) {
 		t.Fatalf("fan duty at 34 degrees = %d, want 35", got)
 	}
 }
+
+func TestCoolingTick_FansDoNotShareTemperature(t *testing.T) {
+	coolingUseProfile(t, "CoolMemory", coolingMemoryProfile(t))
+
+	// A sensor type this driver has no source for: the fan must run at the
+	// assumed 50 degrees, not at whatever another fan's sensor read.
+	unsourced := coolingProbeProfile()
+	unsourced.Sensor = temperatures.SensorTypeLiquidTemperature
+	coolingUseProfile(t, "CoolUnsourced", unsourced)
+
+	d, _, clock := newCoolingTickDevice(2)
+	d.Devices[0].Profile = "CoolMemory"
+	d.Devices[1].Profile = "CoolUnsourced"
+	temperatures.SetMemoryTemperature(coolingTestMemoryChannel, 30)
+	state := d.newCoolingTickState()
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+	if got := d.Devices[0].Duty; got != 30 {
+		t.Fatalf("fan 0 duty = %d, want 30 (its own sensor at 30 degrees)", got)
+	}
+	if got := d.Devices[1].Duty; got != 100 {
+		t.Fatalf("fan 1 duty = %d, want 100 (no reading, assumed 50 degrees)", got)
+	}
+}

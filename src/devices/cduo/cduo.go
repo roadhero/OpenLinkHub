@@ -2635,12 +2635,14 @@ func (d *Device) newCoolingTickState() *coolingTickState {
 
 // coolingTick will run one pass of the speed loop over every fan channel
 func (d *Device) coolingTick(state *coolingTickState, graph bool) {
-	var temp float32 = 0
 	for _, device := range d.Devices {
 		if device.HasTemps {
 			continue // Temperature probes
 		}
 
+		// Per channel, so a sensor type without a source here does not pick up
+		// the temperature another channel just read
+		var temp float32 = 0
 		profiles := temperatures.GetTemperatureProfile(device.Profile)
 		if profiles == nil {
 			profiles = temperatures.GetTemperatureProfile("Normal")
