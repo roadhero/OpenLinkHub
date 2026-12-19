@@ -206,6 +206,7 @@ type Devices struct {
 	CoolingState       string  `json:"coolingState"` // ok, probe_unavailable or manual; empty for probes and before the first speed loop pass
 	CoolingTemp        float32 `json:"coolingTemp"`  // Temperature the requested speed was derived from, 0 without a valid reading
 	fallbackDuty       int
+	sensorChannelId    int // probe channel the speed loop read for this fan on its last pass, -1 for any other sensor
 }
 
 // hidDevice is the part of the HID handle the driver uses
@@ -2722,6 +2723,7 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 	})
 
 	decisions := make(map[int]coolingDecision, len(fans))
+	sensors := make(map[int]int, len(fans))
 	pending := map[int]byte{}
 
 	for _, fan := range fans {
@@ -2731,6 +2733,9 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 
 		// Only the hub's own probes can be told apart from a missing reading
 		valid := true
+
+		// The probe channel of this hub the profile reads, when it reads one
+		sensor := -1
 
 		profiles := temperatures.GetTemperatureProfile(fan.profile)
 		if profiles == nil {
@@ -2774,6 +2779,7 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 				if strings.HasPrefix(profiles.Device, i2cPrefix) {
 					temp = temperatures.GetMemoryTemperature(profiles.ChannelId)
 				} else {
+					sensor = profiles.ChannelId
 					temp, valid = d.coolingProbeSample(profiles.ChannelId, now, profiles.FallbackFans > 0)
 				}
 
@@ -2891,6 +2897,7 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 			state.speeds[fan.id] = decision.duty
 		}
 		decisions[fan.id] = decision
+		sensors[fan.id] = sensor
 		if decision.write {
 			pending[fan.id] = decision.duty
 		}
@@ -2921,6 +2928,7 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 		if decision.fallback {
 			device.fallbackDuty = int(decision.duty)
 		}
+		device.sensorChannelId = sensors[channelId]
 	}
 	d.stateMu.Unlock()
 

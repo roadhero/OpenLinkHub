@@ -806,3 +806,88 @@ func TestCoolingTick_ConcurrentWithProfileAndLabelChanges(t *testing.T) {
 		t.Fatalf("channel profile %q label %q, want CoolHot and Fan", channel.Profile, channel.Label)
 	}
 }
+
+// coolingExpectSensor checks which probe channel Snapshot reports as the
+// input of a fan's curve
+func coolingExpectSensor(t *testing.T, d *Device, channelId int, want int) {
+	t.Helper()
+	if got := channelOf(t, d.Snapshot(), channelId).SensorChannelId; got != want {
+		t.Fatalf("channel %d: sensor channel = %d, want %d", channelId, got, want)
+	}
+}
+
+func TestSnapshot_SensorChannelFollowsProbeProfile(t *testing.T) {
+	coolingUseProfile(t, "CoolSensor", coolingProbeProfile())
+	d, _, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolSensor"
+	state := newCoolingTickState()
+
+	// Nothing is known before the speed loop has run once
+	coolingExpectSensor(t, d, 0, -1)
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectSensor(t, d, 0, coolingTestProbeChannel)
+	// Only fans have a curve
+	coolingExpectSensor(t, d, coolingTestProbeChannel, -1)
+}
+
+// The curve is bound to a probe port with nothing on it while another probe
+// reads fine: the snapshot must name the channel the curve reads, not the
+// healthy one.
+func TestSnapshot_SensorChannelOfUnfittedProbe(t *testing.T) {
+	profile := coolingHotProbeProfile()
+	profile.ChannelId = coolingTestProbeChannel + 1 // second probe port, not fitted
+	profile.FallbackFans = 100
+	coolingUseProfile(t, "CoolUnfitted", profile)
+	d, _, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolUnfitted"
+	state := newCoolingTickState()
+
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+	coolingExpectChannel(t, d, 0, 100, coolingStateProbeUnavailable, 100)
+	coolingExpectSensor(t, d, 0, coolingTestProbeChannel+1)
+	if !channelOf(t, d.Snapshot(), coolingTestProbeChannel).Valid {
+		t.Fatal("the fitted probe must still read fine")
+	}
+}
+
+func TestSnapshot_SensorChannelOnlyForHubProbes(t *testing.T) {
+	t.Run("memory sensor", func(t *testing.T) {
+		coolingUseProfile(t, "CoolMemory", coolingMemoryProfile(t))
+		d, _, clock := newCoolingTickDevice(1)
+		d.Devices[0].Profile = "CoolMemory"
+		state := newCoolingTickState()
+
+		coolingTickAfter(d, clock, state, true, 3*time.Second)
+		coolingExpectSensor(t, d, 0, -1)
+	})
+
+	t.Run("profile moved from a probe to the CPU", func(t *testing.T) {
+		coolingUseProfile(t, "CoolSensor", coolingProbeProfile())
+		cpu := coolingProbeProfile()
+		cpu.Sensor = temperatures.SensorTypeCPU
+		coolingUseProfile(t, "CoolCpu", cpu)
+		d, _, clock := newCoolingTickDevice(1)
+		d.Devices[0].Profile = "CoolSensor"
+		state := newCoolingTickState()
+
+		coolingTickAfter(d, clock, state, true, 3*time.Second)
+		coolingExpectSensor(t, d, 0, coolingTestProbeChannel)
+
+		d.Devices[0].Profile = "CoolCpu"
+		coolingTickAfter(d, clock, state, true, 3*time.Second)
+		coolingExpectSensor(t, d, 0, -1)
+	})
+
+	t.Run("manual mode", func(t *testing.T) {
+		coolingUseProfile(t, "CoolSensor", coolingProbeProfile())
+		d, _, clock := newCoolingTickDevice(1)
+		d.Devices[0].Profile = "CoolSensor"
+		state := newCoolingTickState()
+		coolingTickAfter(d, clock, state, true, 3*time.Second)
+
+		d.setCoolingManual()
+		coolingExpectSensor(t, d, 0, -1)
+	})
+}

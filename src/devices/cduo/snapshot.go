@@ -7,20 +7,21 @@ import (
 
 // ChannelSnapshot is the state of one fan or temperature probe channel
 type ChannelSnapshot struct {
-	ChannelId     int
-	IsFan         bool
-	IsProbe       bool
-	Label         string
-	Profile       string
-	Valid         bool      // a valid read newer than the stale interval
-	LastValidAt   time.Time // zero = never
-	Rpm           int       // 0 unless Valid; Valid with 0 is a stopped fan
-	TempC         float32   // 0 unless Valid
-	Duty          int       // last requested percent, -1 unknown
-	DutyConfirmed bool      // the hub acknowledged that request
-	DutyAt        time.Time // zero = never requested
-	CoolingState  string    // ok, probe_unavailable or manual; empty for probes and before the first speed loop pass
-	FallbackDuty  int       // speed requested while the probe is unavailable, 0 otherwise
+	ChannelId       int
+	IsFan           bool
+	IsProbe         bool
+	Label           string
+	Profile         string
+	Valid           bool      // a valid read newer than the stale interval
+	LastValidAt     time.Time // zero = never
+	Rpm             int       // 0 unless Valid; Valid with 0 is a stopped fan
+	TempC           float32   // 0 unless Valid
+	Duty            int       // last requested percent, -1 unknown
+	DutyConfirmed   bool      // the hub acknowledged that request
+	DutyAt          time.Time // zero = never requested
+	CoolingState    string    // ok, probe_unavailable or manual; empty for probes and before the first speed loop pass
+	FallbackDuty    int       // speed requested while the probe is unavailable, 0 otherwise
+	SensorChannelId int       // probe channel of this hub the fan's curve reads; -1 for any other sensor, in manual mode, for probes and before the first speed loop pass
 }
 
 // Snapshot is a copy of the device state taken at one instant
@@ -52,18 +53,24 @@ func (d *Device) Snapshot() Snapshot {
 
 	for _, device := range d.Devices {
 		channel := ChannelSnapshot{
-			ChannelId:     device.ChannelId,
-			IsFan:         device.HasSpeed,
-			IsProbe:       device.IsTemperatureProbe,
-			Label:         device.Label,
-			Profile:       device.Profile,
-			Valid:         !device.lastValid.IsZero() && now.Sub(device.lastValid) <= staleAfter,
-			LastValidAt:   device.lastValid,
-			Duty:          int(device.Duty),
-			DutyConfirmed: device.DutyConfirmed,
-			DutyAt:        device.dutyAt,
-			CoolingState:  device.CoolingState,
-			FallbackDuty:  device.fallbackDuty,
+			ChannelId:       device.ChannelId,
+			IsFan:           device.HasSpeed,
+			IsProbe:         device.IsTemperatureProbe,
+			Label:           device.Label,
+			Profile:         device.Profile,
+			Valid:           !device.lastValid.IsZero() && now.Sub(device.lastValid) <= staleAfter,
+			LastValidAt:     device.lastValid,
+			Duty:            int(device.Duty),
+			DutyConfirmed:   device.DutyConfirmed,
+			DutyAt:          device.dutyAt,
+			CoolingState:    device.CoolingState,
+			FallbackDuty:    device.fallbackDuty,
+			SensorChannelId: -1,
+		}
+		// Written together with the cooling state by the speed loop, so it
+		// means something only while that loop drives the fan
+		if device.HasSpeed && (device.CoolingState == coolingStateOk || device.CoolingState == coolingStateProbeUnavailable) {
+			channel.SensorChannelId = device.sensorChannelId
 		}
 		if channel.Valid {
 			channel.Rpm = int(device.Rpm)
