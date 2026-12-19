@@ -75,6 +75,8 @@ type TemperatureProfileData struct {
 	Linear             bool                 `json:"linear"`
 	GPUIndex           uint8                `json:"gpuIndex"`
 	SensorString       string               `json:"sensorString"`
+	Hysteresis         float32              `json:"hysteresis"`
+	FallbackFans       uint16               `json:"fallbackFans"`
 	Hidden             bool
 	Internal           bool
 }
@@ -110,6 +112,8 @@ type NewTemperatureProfile struct {
 	HwmonDevice        string
 	TemperatureInputId string
 	GpuIndex           uint8
+	Hysteresis         float32
+	FallbackFans       uint16
 }
 
 var (
@@ -412,6 +416,17 @@ func GetMemoryTemperature(channelId int) float32 {
 	return 0
 }
 
+// ValidCoolingOptions will validate optional hysteresis (0-10 °C) and fallback fan speed (0 or 20-100 %)
+func ValidCoolingOptions(hysteresis float32, fallbackFans uint16) bool {
+	if hysteresis < 0 || hysteresis > 10 {
+		return false
+	}
+	if fallbackFans != 0 && (fallbackFans < 20 || fallbackFans > 100) {
+		return false
+	}
+	return true
+}
+
 // AddTemperatureProfile will save new temperature profile
 func AddTemperatureProfile(newTemperatureProfile *NewTemperatureProfile) bool {
 	mutex.Lock()
@@ -435,6 +450,8 @@ func AddTemperatureProfile(newTemperatureProfile *NewTemperatureProfile) bool {
 			if newTemperatureProfile.Sensor == 4 || newTemperatureProfile.Sensor == 9 {
 				pf.ChannelId = newTemperatureProfile.ChannelId
 			}
+			pf.Hysteresis = newTemperatureProfile.Hysteresis
+			pf.FallbackFans = newTemperatureProfile.FallbackFans
 			if pf.Points == nil {
 				pump := make([]Point, 0)
 				fans := make([]Point, 0)
@@ -552,6 +569,8 @@ func AddTemperatureProfile(newTemperatureProfile *NewTemperatureProfile) bool {
 		pf.ZeroRpm = newTemperatureProfile.ZeroRpm
 		pf.Linear = newTemperatureProfile.Linear
 		pf.GPUIndex = newTemperatureProfile.GpuIndex
+		pf.Hysteresis = newTemperatureProfile.Hysteresis
+		pf.FallbackFans = newTemperatureProfile.FallbackFans
 		pf.Internal = false
 
 		if pf.Points == nil {

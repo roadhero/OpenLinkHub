@@ -77,6 +77,8 @@ type Payload struct {
 	TemperatureInputId            string                `json:"temperatureInputId"`
 	ExternalExecutable            string                `json:"externalExecutable"`
 	GpuIndex                      uint8                 `json:"gpuIndex"`
+	Hysteresis                    float32               `json:"hysteresis"`
+	FallbackFans                  uint16                `json:"fallbackFans"`
 	Enabled                       bool                  `json:"enabled"`
 	OnRelease                     bool                  `json:"onRelease"`
 	DeviceType                    int                   `json:"deviceType"`
@@ -519,6 +521,14 @@ func ProcessNewTemperatureProfile(r *http.Request) *Payload {
 		}
 	}
 
+	if !temperatures.ValidCoolingOptions(req.Hysteresis, req.FallbackFans) {
+		return &Payload{
+			Message: language.GetValue("txtUnableToValidateRequest"),
+			Code:    http.StatusOK,
+			Status:  0,
+		}
+	}
+
 	newTemperatureProfile := &temperatures.NewTemperatureProfile{
 		Profile:            profile,
 		DeviceId:           deviceId,
@@ -530,6 +540,8 @@ func ProcessNewTemperatureProfile(r *http.Request) *Payload {
 		HwmonDevice:        hwmonId,
 		TemperatureInputId: temperatureInputId,
 		GpuIndex:           gpuIndex,
+		Hysteresis:         req.Hysteresis,
+		FallbackFans:       req.FallbackFans,
 	}
 
 	if temperatures.AddTemperatureProfile(newTemperatureProfile) {
