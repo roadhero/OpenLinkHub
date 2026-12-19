@@ -239,8 +239,9 @@ func coolingExpectChannel(t *testing.T, d *Device, channelId int, duty int, stat
 	}
 }
 
-// newCoolingFaultedDevice returns a one-fan device whose probe was pulled long
-// enough ago for the fan to be at the profile's fallback duty
+// newCoolingFaultedDevice returns a one-fan device on the hot curve whose
+// probe read 34 degrees and was then pulled long enough ago for the fan to be
+// at the profile's fallback duty
 func newCoolingFaultedDevice(t *testing.T, profile temperatures.TemperatureProfileData) (*Device, *fakeHID, *fakeClock, *coolingTickState) {
 	t.Helper()
 	coolingUseProfile(t, "CoolFallback", profile)
@@ -249,19 +250,19 @@ func newCoolingFaultedDevice(t *testing.T, profile temperatures.TemperatureProfi
 	state := newCoolingTickState()
 
 	coolingTickAfter(d, clock, state, true, 3*time.Second)
-	coolingExpectChannel(t, d, 0, 35, coolingStateOk, 0)
+	coolingExpectChannel(t, d, 0, 37, coolingStateOk, 0)
 
 	hub.probes[0].status = probeMissing
 	// The last valid reading is 3 s old: still inside the stale interval
 	coolingTickAfter(d, clock, state, true, 3*time.Second)
-	coolingExpectChannel(t, d, 0, 35, coolingStateOk, 0)
+	coolingExpectChannel(t, d, 0, 37, coolingStateOk, 0)
 	// 6 s old: stale
 	coolingTickAfter(d, clock, state, true, 3*time.Second)
 	return d, hub, clock, state
 }
 
 func TestCoolingTick_ProbePulledGoesToFallback(t *testing.T) {
-	profile := coolingProbeProfile()
+	profile := coolingHotProbeProfile()
 	profile.FallbackFans = 90
 	d, hub, _, _ := newCoolingFaultedDevice(t, profile)
 
@@ -278,7 +279,7 @@ func TestCoolingTick_ProbePulledGoesToFallback(t *testing.T) {
 }
 
 func TestCoolingTick_ProbeReturnsAfter15s(t *testing.T) {
-	profile := coolingProbeProfile()
+	profile := coolingHotProbeProfile()
 	profile.FallbackFans = 90
 	d, hub, clock, state := newCoolingFaultedDevice(t, profile)
 
@@ -293,20 +294,20 @@ func TestCoolingTick_ProbeReturnsAfter15s(t *testing.T) {
 	}
 
 	coolingTickAfter(d, clock, state, true, 3*time.Second)
-	coolingExpectChannel(t, d, 0, 35, coolingStateOk, 0)
-	if got := coolingLastSpeed(t, hub, 0); got != 35 {
-		t.Fatalf("fan duty written after recovery = %d, want 35", got)
+	coolingExpectChannel(t, d, 0, 37, coolingStateOk, 0)
+	if got := coolingLastSpeed(t, hub, 0); got != 37 {
+		t.Fatalf("fan duty written after recovery = %d, want 37", got)
 	}
 }
 
 func TestCoolingTick_NoFallbackConfiguredAssumes50(t *testing.T) {
-	d, hub, _, _ := newCoolingFaultedDevice(t, coolingProbeProfile())
+	d, hub, _, _ := newCoolingFaultedDevice(t, coolingHotProbeProfile())
 
-	// The curve at the assumed 50 degrees is its top point
-	if got := coolingLastSpeed(t, hub, 0); got != 100 {
-		t.Fatalf("fan duty written after the probe went stale = %d, want 100", got)
+	// The curve at the assumed 50 degrees gives 40 %
+	if got := coolingLastSpeed(t, hub, 0); got != 40 {
+		t.Fatalf("fan duty written after the probe went stale = %d, want 40", got)
 	}
-	coolingExpectChannel(t, d, 0, 100, coolingStateProbeUnavailable, 100)
+	coolingExpectChannel(t, d, 0, 40, coolingStateProbeUnavailable, 40)
 }
 
 func TestCoolingTick_MissingProbeChannelFallsBack(t *testing.T) {
@@ -319,7 +320,7 @@ func TestCoolingTick_MissingProbeChannelFallsBack(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			profile := coolingProbeProfile()
+			profile := coolingHotProbeProfile()
 			profile.ChannelId = tt.channelId
 			profile.FallbackFans = 90
 			coolingUseProfile(t, "CoolMissing", profile)
@@ -514,7 +515,7 @@ func TestSetCoolingManual_MarksFansIncludingLateOnes(t *testing.T) {
 
 // Run with -race: the speed loop, the poller and Snapshot share the channels.
 func TestCoolingTick_ConcurrentWithPollAndSnapshot(t *testing.T) {
-	profile := coolingProbeProfile()
+	profile := coolingHotProbeProfile()
 	profile.FallbackFans = 90
 	coolingUseProfile(t, "CoolGraph", profile)
 
@@ -563,7 +564,7 @@ func TestCoolingTick_ConcurrentWithPollAndSnapshot(t *testing.T) {
 }
 
 func TestCoolingTick_ProfileChangeStartsOver(t *testing.T) {
-	profile := coolingProbeProfile()
+	profile := coolingHotProbeProfile()
 	profile.FallbackFans = 90
 	d, hub, clock, state := newCoolingFaultedDevice(t, profile)
 	coolingExpectChannel(t, d, 0, 90, coolingStateProbeUnavailable, 90)
@@ -745,4 +746,17 @@ func TestCoolingTick_StepWithoutMatchWritesNothingAfterProfileChange(t *testing.
 		t.Fatalf("speed writes after a profile change with no matching step = %d, want 1", len(hub.speedWrites))
 	}
 	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
+}
+
+func TestCoolingTick_FallbackNeverBelowAssumed50(t *testing.T) {
+	profile := coolingHotProbeProfile()
+	profile.FallbackFans = 25
+	d, hub, _, _ := newCoolingHotFaultedDevice(t, profile, true)
+
+	// Without a fallback the fan would get the curve at 50 degrees (40 %); a
+	// configured fallback must not cool less than that
+	if got := coolingLastSpeed(t, hub, 0); got != 40 {
+		t.Fatalf("fan duty written after the probe went stale = %d, want 40", got)
+	}
+	coolingExpectChannel(t, d, 0, 40, coolingStateProbeUnavailable, 40)
 }

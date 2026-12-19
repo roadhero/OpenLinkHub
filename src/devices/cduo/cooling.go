@@ -164,10 +164,12 @@ func curveDuty(p *temperatures.TemperatureProfileData, graph, pump bool, temp fl
 // coolingFallbackDuty will return the duty for a channel whose probe is
 // unavailable. Without a configured fallback the profile is evaluated at the
 // assumed temperature, as it always was; matched is false when that
-// temperature is outside every step.
+// temperature is outside every step. A configured fallback is never lower
+// than that duty, so configuring one cannot cool less than leaving it out.
 func coolingFallbackDuty(p *temperatures.TemperatureProfileData, graph, pump bool, prev byte) (duty byte, matched bool) {
+	assumed, assumedMatched := curveDuty(p, graph, pump, coolingLegacyFallbackTemp, prev)
 	if p.FallbackFans == 0 {
-		return curveDuty(p, graph, pump, coolingLegacyFallbackTemp, prev)
+		return assumed, assumedMatched
 	}
 
 	value := p.FallbackFans
@@ -179,6 +181,9 @@ func coolingFallbackDuty(p *temperatures.TemperatureProfileData, graph, pump boo
 	}
 	if value > 100 {
 		value = 100
+	}
+	if assumedMatched && uint16(assumed) > value {
+		return assumed, true
 	}
 	return byte(value), true
 }

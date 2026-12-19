@@ -366,14 +366,14 @@ func TestCoolingSampleValid(t *testing.T) {
 }
 
 func TestCoolingProbeInvalid_FallbackDutyAndState(t *testing.T) {
-	profile := coolingGraphProfile()
+	profile := coolingHotGraphProfile()
 	profile.Hysteresis = 2
 	profile.FallbackFans = 90
 	loop := newCoolingLoop(profile, true)
 
 	decision := loop.tick(coolingAt(0), 34, true)
-	if decision.state != coolingStateOk || decision.fallback || decision.duty != 35 || decision.temp != 34 {
-		t.Fatalf("healthy tick = %+v, want ok at duty 35", decision)
+	if decision.state != coolingStateOk || decision.fallback || decision.duty != 37 || decision.temp != 34 {
+		t.Fatalf("healthy tick = %+v, want ok at duty 37", decision)
 	}
 
 	// Entry is immediate: the very next tick without a valid sample is a fault.
@@ -403,7 +403,13 @@ func TestCoolingFallbackDuty_Bounds(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			profile := coolingGraphProfile()
+			// Flat at the floors, so only the bounds of the fallback show
+			profile := &temperatures.TemperatureProfileData{
+				Points: map[uint8][]temperatures.Point{
+					0: {{X: 0, Y: 50}, {X: 100, Y: 50}},
+					1: {{X: 0, Y: 20}, {X: 100, Y: 20}},
+				},
+			}
 			profile.FallbackFans = tt.fallback
 			if got, _ := coolingFallbackDuty(profile, true, tt.pump, 50); got != tt.want {
 				t.Fatalf("coolingFallbackDuty(%d, pump=%v) = %d, want %d", tt.fallback, tt.pump, got, tt.want)
@@ -552,7 +558,7 @@ func TestCoolingProbeRecovery_HysteresisReseedsAfterFault(t *testing.T) {
 }
 
 func TestCoolingRestartMidFault_FirstTickIsFallback(t *testing.T) {
-	profile := coolingGraphProfile()
+	profile := coolingHotGraphProfile()
 	profile.FallbackFans = 85
 	loop := newCoolingLoop(profile, true)
 
@@ -713,5 +719,35 @@ func TestCoolingHysteresis_NotANumberDoesNotStick(t *testing.T) {
 	decision = loop.tick(coolingAt(9), 50, true)
 	if decision.temp != 50 || decision.duty != 40 {
 		t.Fatalf("tick after a second NaN sample = %+v, want duty 40 at 50 degrees", decision)
+	}
+}
+
+func TestCoolingFallbackDuty_NeverBelowAssumed50(t *testing.T) {
+	stepWithoutMatchAt50 := &temperatures.TemperatureProfileData{
+		Profiles: []temperatures.TemperatureProfile{{Id: 1, Min: 0, Max: 40, Fans: 80, Pump: 80}},
+	}
+	tests := []struct {
+		name     string
+		profile  *temperatures.TemperatureProfileData
+		graph    bool
+		pump     bool
+		fallback uint16
+		want     byte
+	}{
+		{name: "graph, fallback below the curve at 50 degrees", profile: coolingHotGraphProfile(), graph: true, fallback: 25, want: 40},
+		{name: "graph, fallback above the curve at 50 degrees", profile: coolingHotGraphProfile(), graph: true, fallback: 60, want: 60},
+		{name: "graph pump, fallback below the pump curve at 50 degrees", profile: coolingHotGraphProfile(), graph: true, pump: true, fallback: 30, want: 60},
+		{name: "step, fallback below the step at 50 degrees", profile: coolingHotStepProfile(), fallback: 25, want: 40},
+		{name: "step, fallback above the step at 50 degrees", profile: coolingHotStepProfile(), fallback: 60, want: 60},
+		{name: "step, no step at 50 degrees", profile: stepWithoutMatchAt50, fallback: 25, want: 25},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.profile.FallbackFans = tt.fallback
+			got, matched := coolingFallbackDuty(tt.profile, tt.graph, tt.pump, 70)
+			if got != tt.want || !matched {
+				t.Fatalf("coolingFallbackDuty = %d matched %v, want %d matched", got, matched, tt.want)
+			}
+		})
 	}
 }
