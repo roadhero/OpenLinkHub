@@ -21,6 +21,10 @@ func newStandClock() *standClock {
 
 func (c *standClock) Now() time.Time { return c.t }
 
+// standWaitForever makes a status always wait for the registry, so the tests
+// depend on no real timer.
+func standWaitForever() <-chan time.Time { return nil }
+
 // fakeDuo is a controller whose snapshot is built by hand on every call.
 type fakeDuo struct {
 	clock *standClock
@@ -89,6 +93,7 @@ func newStandCase(t *testing.T, manual bool, edit func(snapshot *cduo.Snapshot))
 	})
 	registerDuo(standSerial, &fakeDuo{clock: clock, edit: edit})
 	view := standview.New(clock.Now, func() standview.Input { return resolveStandInput(manual) })
+	view.SetFreshWait(standWaitForever)
 	return clock, view
 }
 
@@ -309,6 +314,7 @@ func TestStandNoInstance(t *testing.T) {
 	}
 
 	view := standview.New(clock.Now, func() standview.Input { return resolveStandInput(false) })
+	view.SetFreshWait(standWaitForever)
 	status := standStatus(clock, view, 20*time.Second)
 	wantStandFaults(t, status, standview.FaultControllerOffline)
 	if status.Controller.Present {

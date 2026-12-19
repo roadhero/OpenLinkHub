@@ -23,6 +23,7 @@ const (
 	startWindow    = 15 * time.Second
 	stallDelay     = 10 * time.Second
 	sampleInterval = 1 * time.Second
+	freshInputWait = 100 * time.Millisecond
 	statusVersion  = 1
 )
 
@@ -180,11 +181,66 @@ type View struct {
 	shownProbe int // channel id the history belongs to, -1 until one is known
 
 	pi *PiMonitor // nil when the Pi's own readings are not reported
+
+	last     Input     // the sampler's latest reading, for when the source is slow
+	sampleAt time.Time // zero until the first sample
+
+	freshWait func() <-chan time.Time
+	fetchMu   sync.Mutex
+	inFlight  *inputFetch
 }
 
 // New returns a View whose uptime starts at now().
 func New(now func() time.Time, source func() Input) *View {
-	return &View{now: now, source: source, start: now(), shownProbe: -1}
+	return &View{
+		now:        now,
+		source:     source,
+		start:      now(),
+		shownProbe: -1,
+		freshWait:  func() <-chan time.Time { return time.After(freshInputWait) },
+	}
+}
+
+// SetFreshWait replaces the timer that bounds how long Status waits for a
+// fresh reading of the source. Tests use it to take real time out of the
+// picture. Call it before the view is shared.
+func (v *View) SetFreshWait(wait func() <-chan time.Time) {
+	v.freshWait = wait
+}
+
+// inputFetch is one call of the source on behalf of Status.
+type inputFetch struct {
+	done chan struct{}
+	in   Input
+}
+
+// freshInput reads the source now, but waits for it only briefly. The source
+// takes locks that other parts of the service can hold for seconds (a device
+// call in progress holds the registry for its whole duration). At most one
+// call of the source is in flight for Status at any time, however many
+// requests arrive: later ones join it.
+func (v *View) freshInput() (Input, bool) {
+	v.fetchMu.Lock()
+	fetch := v.inFlight
+	if fetch == nil {
+		fetch = &inputFetch{done: make(chan struct{})}
+		v.inFlight = fetch
+		go func() {
+			fetch.in = v.source()
+			v.fetchMu.Lock()
+			v.inFlight = nil
+			v.fetchMu.Unlock()
+			close(fetch.done)
+		}()
+	}
+	v.fetchMu.Unlock()
+
+	select {
+	case <-fetch.done:
+		return fetch.in, true
+	case <-v.freshWait():
+		return Input{}, false
+	}
 }
 
 // AttachPi adds the Raspberry Pi's own readings to every status. Call it
@@ -202,6 +258,9 @@ func (v *View) Sample() {
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
+
+	v.last = in
+	v.sampleAt = now
 
 	live := in.Present && in.Online
 	fan, probe, shown := pickChannels(in)
@@ -245,8 +304,12 @@ func (v *View) Sample() {
 // Status builds the document. The current values are read from the source
 // now, so they are as fresh as the driver's; only the history and the stall
 // timer come from the one-second sampler.
+//
+// Status never waits long for the source. When it does not answer in time,
+// the sampler's last reading is used with ages that keep growing: a busy
+// service shows values getting old, not an endpoint that hangs.
 func (v *View) Status() Status {
-	in := v.source() // outside the lock, as in Sample
+	in, fresh := v.freshInput() // outside the lock, as in Sample
 	now := v.now()
 
 	v.mu.Lock()
@@ -254,17 +317,26 @@ func (v *View) Status() Status {
 
 	uptime := now.Sub(v.start)
 
+	// Time passed here since the copy was taken; zero for a fresh one.
+	var lag time.Duration
+	if !fresh {
+		in = v.last
+		if !v.sampleAt.IsZero() {
+			lag = now.Sub(v.sampleAt)
+		}
+	}
+
 	// Driver times are aged against the driver clock of the same copy, so
 	// no second clock enters an age.
 	reference := in.Now
 	if reference.IsZero() {
-		reference = now
+		reference = now.Add(-lag)
 	}
 	age := func(t time.Time) *int64 {
 		if t.IsZero() {
 			return nil
 		}
-		return ageMs(reference.Sub(t))
+		return ageMs(reference.Sub(t) + lag)
 	}
 
 	live := in.Present && in.Online

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -131,8 +132,21 @@ func (s *fakeSource) Input() Input {
 	return in
 }
 
+// waitForever never gives up on the source: a status is always built from a
+// fresh reading, without any real timer.
+func waitForever() <-chan time.Time { return nil }
+
+// waitNotAtAll gives up on the source at once when it does not answer.
+func waitNotAtAll() <-chan time.Time {
+	fired := make(chan time.Time)
+	close(fired)
+	return fired
+}
+
 func newView(clock *fakeClock, source *fakeSource) *View {
-	return New(clock.Now, source.Input)
+	view := New(clock.Now, source.Input)
+	view.SetFreshWait(waitForever)
+	return view
 }
 
 // run samples once per second for d, advancing the clock before each sample.
@@ -1086,4 +1100,146 @@ func TestStatusHidesPreviousProbeUntilSampled(t *testing.T) {
 	if status.History.NewestAgeMs != nil {
 		t.Fatalf("history.newestAgeMs = %d, want null", *status.History.NewestAgeMs)
 	}
+}
+
+// blockingSource wraps a fake source. While blocked, a call does not return
+// until release is closed, like a driver call stuck behind the device
+// registry's mutex.
+type blockingSource struct {
+	inner   *fakeSource
+	mu      sync.Mutex
+	blocked bool
+	calls   int
+	entered chan struct{}
+	release chan struct{}
+}
+
+func newBlockingSource(inner *fakeSource) *blockingSource {
+	return &blockingSource{inner: inner}
+}
+
+func (b *blockingSource) block() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.blocked = true
+	b.entered = make(chan struct{}, 16)
+	b.release = make(chan struct{})
+}
+
+func (b *blockingSource) unblock() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.blocked = false
+	close(b.release)
+}
+
+func (b *blockingSource) callCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls
+}
+
+func (b *blockingSource) Input() Input {
+	b.mu.Lock()
+	b.calls++
+	blocked, entered, release := b.blocked, b.entered, b.release
+	b.mu.Unlock()
+	if blocked {
+		entered <- struct{}{}
+		<-release
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.inner.Input()
+}
+
+// A device call that holds the registry for seconds must not make the status
+// endpoint hang: the kiosk would report the whole service as unreachable
+// while cooling is fine.
+func TestStatusFallsBackToLastSampleWhenSourceBlocks(t *testing.T) {
+	clock := newFakeClock()
+	inner := newHealthySource(clock)
+	source := newBlockingSource(inner)
+	view := New(clock.Now, source.Input)
+	view.SetFreshWait(waitNotAtAll)
+	run(view, clock, 20*time.Second)
+
+	source.block()
+	clock.Advance(3 * time.Second)
+	status := view.Status() // must return although the source does not
+	<-source.entered
+
+	wantFaults(t, status)
+	if status.Fan.Rpm == nil || *status.Fan.Rpm != 1240 || status.Probe.TempC == nil || *status.Probe.TempC != 35.8 {
+		t.Fatalf("fan %+v probe %+v, want the last sampled values", status.Fan, status.Probe)
+	}
+	// Old values carry their true age, so the page dims them in time.
+	wantMs(t, "fan.ageMs", status.Fan.AgeMs, 3000)
+	wantMs(t, "probe.ageMs", status.Probe.AgeMs, 3000)
+	wantMs(t, "controller.lastReadAgeMs", status.Controller.LastReadAgeMs, 3000)
+	wantMs(t, "duty.ageMs", status.Duty.AgeMs, 23000)
+
+	clock.Advance(9 * time.Second)
+	status = view.Status()
+	wantMs(t, "fan.ageMs", status.Fan.AgeMs, 12000)
+	if status.ServiceUptimeMs != 32000 {
+		t.Fatalf("serviceUptimeMs = %d, want 32000", status.ServiceUptimeMs)
+	}
+
+	source.unblock()
+}
+
+// However many status requests arrive while the source is stuck, only one
+// call waits on it.
+func TestStatusKeepsOneSourceCallInFlight(t *testing.T) {
+	clock := newFakeClock()
+	source := newBlockingSource(newHealthySource(clock))
+	view := New(clock.Now, source.Input)
+	view.SetFreshWait(waitNotAtAll)
+	run(view, clock, 20*time.Second)
+	before := source.callCount()
+
+	source.block()
+	view.Status()
+	<-source.entered
+	for i := 0; i < 50; i++ {
+		view.Status()
+	}
+	if got := source.callCount() - before; got != 1 {
+		t.Fatalf("%d source calls in flight, want 1", got)
+	}
+
+	// Once the source answers again, so does the status, freshly.
+	source.unblock()
+	source.mu.Lock()
+	source.inner.rpm = 900
+	source.mu.Unlock()
+	view.SetFreshWait(waitForever)
+	var status Status
+	for i := 0; i < 2; i++ { // the first call may still join the released one
+		status = view.Status()
+	}
+	if status.Fan.Rpm == nil || *status.Fan.Rpm != 900 {
+		t.Fatalf("fan = %+v, want a fresh reading after the source came back", status.Fan)
+	}
+	wantMs(t, "fan.ageMs", status.Fan.AgeMs, 0)
+}
+
+// Without any sample yet and a stuck source there is nothing to show, and
+// that must not hang either.
+func TestStatusBeforeFirstSampleWithBlockedSource(t *testing.T) {
+	clock := newFakeClock()
+	source := newBlockingSource(newHealthySource(clock))
+	view := New(clock.Now, source.Input)
+	view.SetFreshWait(waitNotAtAll)
+
+	source.block()
+	status := view.Status()
+	<-source.entered
+	wantFaults(t, status, FaultStarting)
+	if status.Fan.Rpm != nil || status.Probe.TempC != nil {
+		t.Fatalf("fan %+v probe %+v, want nulls", status.Fan, status.Probe)
+	}
+	source.unblock()
 }
