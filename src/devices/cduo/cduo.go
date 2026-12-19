@@ -1370,7 +1370,8 @@ func (d *Device) expireDeviceData(now time.Time) {
 			continue
 		}
 
-		if now.Sub(value.lastValid) > staleAfter {
+		expired := now.Sub(value.lastValid) > staleAfter
+		if expired {
 			d.stateMu.Lock()
 			value.Rpm = 0
 			value.Temperature = 0
@@ -1383,7 +1384,8 @@ func (d *Device) expireDeviceData(now time.Time) {
 		if value.Temperature > 0 {
 			temperatureString = dashboard.GetDashboard().TemperatureToString(value.Temperature)
 		}
-		if value.Rpm > 0 {
+		if value.HasSpeed && !expired {
+			// A fresh reading of 0 is a stopped fan and still has a speed
 			rpmString = fmt.Sprintf("%v RPM", value.Rpm)
 		}
 		stats.UpdateDeviceStats(

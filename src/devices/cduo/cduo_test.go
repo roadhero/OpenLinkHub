@@ -652,6 +652,19 @@ func TestGetDeviceData_StallReportsZero(t *testing.T) {
 	if got, want := d.Devices[0].UpdatedAt, clock.Now().UnixMilli(); got != want {
 		t.Errorf("fan updatedAt = %d, want %d (the stall is a fresh reading)", got, want)
 	}
+
+	// Stats keep a speed for the stopped fan, so exports do not drop the sensor
+	fanStats := stats.GetAIOData(testSerial, 0)
+	if fanStats == nil || fanStats.Speed != "0 RPM" || fanStats.RPM != 0 {
+		t.Errorf("fan stats = %+v, want speed \"0 RPM\"", fanStats)
+	}
+
+	// Once the reading is stale there is no speed to report
+	hub.fans[0].status = fanDisconnected
+	pollAfter(d, clock, 6*time.Second)
+	if fanStats = stats.GetAIOData(testSerial, 0); fanStats == nil || fanStats.Speed != "" {
+		t.Errorf("fan stats = %+v past the stale interval, want an empty speed", fanStats)
+	}
 }
 
 func TestGetDeviceData_LostTachExpires(t *testing.T) {
