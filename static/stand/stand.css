@@ -47,7 +47,8 @@ body {
 
 #stage > *,
 #trend > *,
-#panel > * {
+#panel > *,
+#pi-band > * {
     position: absolute;
     white-space: nowrap;
 }
@@ -213,10 +214,11 @@ body {
 #divider-1 { left: 364px; }
 #divider-2 { left: 741px; }
 
-/* Lower area, y 280-560: the trend, or a fault panel in its place */
+/* Lower area, y 280-474: the stand trend, or a stand fault panel in its place */
 
 #trend,
-#panel {
+#panel,
+#pi-band {
     left: 0;
     top: 0;
     width: 1024px;
@@ -225,7 +227,7 @@ body {
 
 #trend-title {
     left: 32px;
-    top: 299px;
+    top: 287px;
     font-size: 18px;
     font-weight: 700;
     line-height: 24px;
@@ -233,7 +235,7 @@ body {
 
 #trend-range {
     right: 32px;
-    top: 300px;
+    top: 288px;
     font-size: 16px;
     line-height: 24px;
     color: var(--muted);
@@ -256,7 +258,7 @@ body {
 
 #panel-title {
     left: 32px;
-    top: 344px;
+    top: 308px;
     font-size: 40px;
     font-weight: 700;
     line-height: 52px;
@@ -271,8 +273,84 @@ body {
     line-height: 28px;
 }
 
-#panel-line1 { top: 411px; color: var(--label); }
-#panel-line2 { top: 446px; color: var(--muted); }
+#panel-line1 { top: 371px; color: var(--label); }
+#panel-line2 { top: 405px; color: var(--muted); }
+
+/* Raspberry Pi band, y 476-560: secondary, display-only, never moved by a
+   stand state. Hidden as a whole on a host without the Pi sensors. */
+
+#rule-pi { top: 474px; }
+
+#pi-title {
+    left: 32px;
+    top: 486px;
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 26px;
+}
+
+#pi-status {
+    left: 32px;
+    top: 519px;
+    max-width: 224px;
+    overflow: hidden;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 26px;
+}
+
+/* A Pi fault or warning: same outlined shape as the header badge, smaller. */
+#pi-status.pill {
+    padding: 0 10px;
+    border: 2px solid currentColor;
+    border-radius: 14px;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 24px;
+}
+
+.pi-divider {
+    top: 488px;
+    height: 62px;
+}
+
+#pi-divider-0 { left: 268px; }
+#pi-divider-1 { left: 504px; }
+#pi-divider-2 { left: 741px; }
+
+.pi-label {
+    top: 484px;
+    overflow: hidden;
+    font-size: 18px;
+    font-weight: 500;
+    line-height: 24px;
+    color: var(--label);
+}
+
+.pi-figure {
+    top: 506px;
+    display: flex;
+    align-items: baseline;
+    overflow: hidden;
+    font-size: 40px;
+    font-weight: 700;
+    line-height: 46px;
+}
+
+.pi-figure .unit {
+    margin-left: 8px;
+    font-size: 20px;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.pi-figure.blank .unit {
+    display: none;
+}
+
+#pi-cpu-label, #pi-cpu { left: 303px; width: 190px; }
+#pi-fan-label, #pi-fan { left: 539px; width: 190px; }
+#pi-pwm-label, #pi-pwm { left: 776px; width: 216px; }
 
 /* Footer, y 571-587 */
 

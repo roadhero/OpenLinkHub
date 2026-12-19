@@ -47,6 +47,21 @@
       "stepMs": 5000,
       "newestAgeMs": 800,
       "tempC": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 37.9, 38.1, 38.4, 38.6, 38.2, 38.0, 37.9, 37.9, 37.8, 37.5, 37.3, 37.3, 37.4, 37.3, 37.1, 36.9, 37.0, null, null, null, 36.5, null, null, 36.4, 36.1, 36.0, 36.1, 36.1, 35.9, 35.7, 35.7, 35.8, 35.8, 35.6, 35.4, 35.4, 35.6, 35.6, 35.5, 35.4, 35.5, 35.6, 35.6, 35.5, 35.5, 35.6, 35.8, 35.8, 35.8]
+    },
+    "pi": {
+      "ageMs": 600,
+      "faults": [],
+      "cpu": {
+        "tempC": 57.9
+      },
+      "fan": {
+        "present": true,
+        "rpm": 841
+      },
+      "pwm": {
+        "raw": 75,
+        "percent": 29
+      }
     }
   }
 }

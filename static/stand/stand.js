@@ -21,8 +21,9 @@
     var PLOT_LEFT = 82;
     var PLOT_RIGHT = 993;
     var LINE_RIGHT = 985;
-    var PLOT_TOP = 348;
-    var PLOT_BOTTOM = 517;
+    var PLOT_TOP = 336;
+    var PLOT_BOTTOM = 436;
+    var X_LABEL_BASELINE = 462;
 
     var FAULT_TEXT = {
         controllerOffline: 'Controller offline',
@@ -32,6 +33,19 @@
         fanNoSignal: 'No fan signal',
         dataStale: 'Data stale'
     };
+
+    // The Raspberry Pi band. Every string names the Pi, so none of them can be
+    // read as a stand fault.
+    var PI_FAULT_TEXT = {
+        piUnavailable: 'Pi data unavailable',
+        piCpuHot: 'Pi CPU hot',
+        piFanStalled: 'Pi fan not turning',
+        piFanNoSignal: 'No Pi fan signal',
+        piCpuWarm: 'Pi CPU warm',
+        piDataStale: 'Pi data stale'
+    };
+    // Amber: monitoring lost or an early warning. The rest are hazards, red.
+    var PI_WARNINGS = ['piUnavailable', 'piCpuWarm', 'piDataStale'];
 
     var params = new URLSearchParams(window.location.search);
     var fixtureName = params.get('fixture');
@@ -233,11 +247,72 @@
         return panel;
     }
 
+    // piView builds the Raspberry Pi band, or returns null when there is none
+    // to show: the service reports no Pi readings on a host without the Pi's
+    // sensors. It depends only on data.pi and on whether the service answers:
+    // stand and DUO faults never change it, and it never changes them.
+    function piView(data, elapsedMs, unreachable) {
+        if (!data || !data.pi) {
+            return null;
+        }
+        var none = { value: DASH, blank: true, tone: 'dim' };
+        var view = { cpu: none, fan: none, pwm: none };
+        if (unreachable) {
+            // The stand panel already says why; the band must not add a fault.
+            view.status = { text: 'No data', tone: 'muted', pill: false };
+            return view;
+        }
+
+        var pi = data.pi;
+        var ageMs = pi.ageMs !== null ? pi.ageMs + elapsedMs : null;
+        var faults = pi.faults;
+        if (ageMs === null || ageMs >= BLANK_MS || faults.indexOf('piUnavailable') !== -1) {
+            view.status = { text: PI_FAULT_TEXT.piUnavailable, tone: 'warn', pill: true };
+            return view;
+        }
+
+        var held = ageMs > DIM_MS;
+        function figure(value, text, tone) {
+            if (value === null) {
+                return none;
+            }
+            return { value: text, tone: held ? 'dim' : tone, held: held };
+        }
+        var cpuTone = 'text';
+        if (faults.indexOf('piCpuHot') !== -1) {
+            cpuTone = 'fault';
+        } else if (faults.indexOf('piCpuWarm') !== -1) {
+            cpuTone = 'warn';
+        }
+        var stalled = faults.indexOf('piFanStalled') !== -1;
+        var temp = pi.cpu.tempC;
+        var rpm = pi.fan.rpm;
+        var duty = pi.pwm.percent;
+        view.cpu = figure(temp, temp === null ? '' : formatTemp(temp), cpuTone);
+        view.fan = figure(rpm, rpm === null ? '' : formatRpm(rpm), stalled ? 'fault' : 'text');
+        view.pwm = figure(duty, String(duty), 'text');
+
+        var fault = faults.length > 0 ? faults[0] : (held ? 'piDataStale' : null);
+        if (fault !== null && PI_FAULT_TEXT[fault]) {
+            view.status = {
+                text: PI_FAULT_TEXT[fault],
+                tone: PI_WARNINGS.indexOf(fault) !== -1 ? 'warn' : 'fault',
+                pill: true
+            };
+        } else if (rpm === 0 && duty === 0) {
+            view.status = { text: 'Pi fan idle', tone: 'muted', pill: false };
+        } else {
+            view.status = { text: 'Fan set by Pi firmware', tone: 'muted', pill: false };
+        }
+        return view;
+    }
+
     // buildView turns the last response, the time since it arrived and the
     // reachability verdict into everything the page shows.
     function buildView(data, elapsedMs, unreachable) {
         var blank = {
-            badge: null, temp: blankFigure(), fan: blankFigure(), pwm: blankFigure(), chart: null
+            badge: null, temp: blankFigure(), fan: blankFigure(), pwm: blankFigure(), chart: null,
+            pi: piView(data, elapsedMs, unreachable)
         };
         var probe = data
             ? reading(data.probe.valid, data.probe.valid ? data.probe.tempC : data.probe.lastValidTempC,
@@ -306,7 +381,8 @@
                 liveTempC: probeLive ? probe.value : null,
                 uptimeMs: data.serviceUptimeMs + elapsedMs
             },
-            footer: footerFor(probe, probeLive)
+            footer: footerFor(probe, probeLive),
+            pi: blank.pi
         };
     }
 
@@ -362,7 +438,8 @@
         ['\u221210 min', '\u22128', '\u22126', '\u22124', '\u22122', 'Now'].forEach(function (label, i) {
             var anchor = i === 0 ? 'start' : (i === 5 ? 'end' : 'middle');
             var labelX = PLOT_LEFT + i * (LINE_RIGHT - PLOT_LEFT) / 5;
-            out += '<text class="axis" x="' + labelX.toFixed(1) + '" y="551" text-anchor="' + anchor + '">' +
+            out += '<text class="axis" x="' + labelX.toFixed(1) + '" y="' + X_LABEL_BASELINE +
+                '" text-anchor="' + anchor + '">' +
                 label + '</text>';
         });
 
@@ -431,6 +508,25 @@
         setText(byId(id + '-sub'), figure.sub, figure.subTone);
     }
 
+    function paintPiFigure(id, figure) {
+        var box = byId(id);
+        setText(box.querySelector('.value'), figure.value, figure.tone);
+        box.classList.toggle('blank', figure.blank === true);
+    }
+
+    function paintPi(pi) {
+        byId('pi-band').hidden = pi === null;
+        if (pi === null) {
+            return;
+        }
+        paintPiFigure('pi-cpu', pi.cpu);
+        paintPiFigure('pi-fan', pi.fan);
+        paintPiFigure('pi-pwm', pi.pwm);
+        var status = byId('pi-status');
+        status.classList.toggle('pill', pi.status.pill);
+        setText(status, pi.status.text, pi.status.tone);
+    }
+
     function paint(view) {
         var badge = byId('badge');
         badge.hidden = view.badge === null;
@@ -457,6 +553,8 @@
         } else {
             byId('plot').innerHTML = chartMarkup(view.chart);
         }
+
+        paintPi(view.pi);
 
         setText(byId('footer-left'), view.footer.text, view.footer.tone);
     }
@@ -552,6 +650,11 @@
             if (box.width > 0 && (box.left < 0 || box.top < 0 || box.right > 1024 || box.bottom > 600)) {
                 return true;
             }
+        }
+        // The Pi status grows rightwards and must stay clear of its divider.
+        if (!byId('pi-band').hidden && byId('pi-status').getBoundingClientRect().right >
+            byId('pi-divider-0').getBoundingClientRect().left - 12) {
+            return true;
         }
         // The header cluster grows leftwards and must stay clear of the title.
         return byId('cluster').getBoundingClientRect().left <

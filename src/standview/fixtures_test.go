@@ -21,12 +21,21 @@ type fixtureBody struct {
 }
 
 var wantFixtures = []string{
+	"both-faults",
 	"controller-offline",
 	"fan-no-signal",
 	"fan-stalled",
 	"manual",
 	"max-width",
+	"no-pi",
 	"normal",
+	"pi-fan-idle",
+	"pi-fan-stalled",
+	"pi-hot",
+	"pi-no-fan-signal",
+	"pi-stale",
+	"pi-unavailable",
+	"pi-warm",
 	"probe-missing",
 	"probe-recovering",
 	"probe-unavailable",
@@ -98,6 +107,27 @@ func TestFixturesMatchStatusContract(t *testing.T) {
 				t.Errorf("history.tempC has %d entries, want %d", len(status.History.TempC), HistoryBuckets)
 			}
 
+			// Only the fixture for a host without the Pi's sensors has no pi.
+			if (status.Pi == nil) != (name == "no-pi") {
+				t.Fatalf("pi present = %v", status.Pi != nil)
+			}
+			if pi := status.Pi; pi != nil {
+				if pi.Faults == nil {
+					t.Error("pi.faults must be an array, not null")
+				}
+				for _, fault := range pi.Faults {
+					if !knownPiFault(fault) {
+						t.Errorf("unknown pi fault %q", fault)
+					}
+				}
+				if (pi.Pwm.Raw == nil) != (pi.Pwm.Percent == nil) {
+					t.Errorf("pi.pwm = %+v, raw and percent must be known together", pi.Pwm)
+				}
+				if pi.Pwm.Raw != nil && *pi.Pwm.Percent != (*pi.Pwm.Raw*100+piPwmMax/2)/piPwmMax {
+					t.Errorf("pi.pwm percent %d does not follow from raw %d", *pi.Pwm.Percent, *pi.Pwm.Raw)
+				}
+			}
+
 			// Re-encoding must give back the same document: a field missing
 			// from the fixture would show up here as an added null or zero.
 			var want, got interface{}
@@ -124,6 +154,14 @@ func knownFault(name string) bool {
 	switch name {
 	case FaultControllerOffline, FaultStarting, FaultProbeUnavailable,
 		FaultFanStalled, FaultFanNoSignal, FaultDataStale:
+		return true
+	}
+	return false
+}
+
+func knownPiFault(name string) bool {
+	switch name {
+	case FaultPiUnavailable, FaultPiCpuHot, FaultPiFanStalled, FaultPiFanNoSignal, FaultPiCpuWarm:
 		return true
 	}
 	return false

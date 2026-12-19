@@ -1,0 +1,71 @@
+{
+  "code": 200,
+  "status": 1,
+  "data": {
+    "v": 1,
+    "serviceUptimeMs": 734000,
+    "mode": "automatic",
+    "faults": [
+      "probeUnavailable"
+    ],
+    "controller": {
+      "present": true,
+      "online": true,
+      "lastReadAgeMs": 420
+    },
+    "probe": {
+      "channelId": 2,
+      "label": "Stand temperature",
+      "present": true,
+      "valid": false,
+      "stale": true,
+      "tempC": null,
+      "ageMs": 180000,
+      "lastValidTempC": 31.7
+    },
+    "fan": {
+      "channelId": 0,
+      "present": true,
+      "valid": true,
+      "stale": false,
+      "rpm": 1310,
+      "ageMs": 800
+    },
+    "duty": {
+      "known": true,
+      "percent": 60,
+      "confirmed": true,
+      "source": "fallback",
+      "ageMs": 12000
+    },
+    "cooling": {
+      "probeFault": true,
+      "fallbackActive": true,
+      "fallbackDuty": 60,
+      "sensorChannelId": 2,
+      "profile": "Stand"
+    },
+    "history": {
+      "stepMs": 5000,
+      "newestAgeMs": 180000,
+      "tempC": [31.8, 31.8, 31.7, 31.7, 31.7, 31.6, 31.6, 31.6, 31.6, 31.6, 31.7, 31.7, 31.7, 31.8, 31.8, 31.8, 31.8, 31.8, 31.7, 31.7, 31.7, 31.6, 31.6, 31.6, 31.6, 31.6, 31.7, 31.7, 31.7, 31.8, 31.8, 31.8, 31.8, 31.8, 31.7, 31.7, 31.6, 31.6, 31.6, 31.6, 31.6, 31.6, 31.7, 31.7, 31.8, 31.8, 31.8, 31.8, 31.8, 31.8, 31.7, 31.7, 31.6, 31.6, 31.6, 31.6, 31.6, 31.7, 31.7, 31.7, 31.8, 31.8, 31.8, 31.8, 31.8, 31.7, 31.7, 31.7, 31.6, 31.6, 31.6, 31.6, 31.6, 31.7, 31.7, 31.7, 31.8, 31.8, 31.8, 31.8, 31.8, 31.7, 31.7, 31.7, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]
+    },
+    "pi": {
+      "ageMs": 600,
+      "faults": [
+        "piFanStalled"
+      ],
+      "cpu": {
+        "tempC": 71.4
+      },
+      "fan": {
+        "present": true,
+        "rpm": 0
+      },
+      "pwm": {
+        "raw": 178,
+        "percent": 70
+      }
+    }
+  }
+}
