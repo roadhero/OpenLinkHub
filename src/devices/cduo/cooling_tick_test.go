@@ -646,3 +646,37 @@ func TestCoolingTick_NoFallbackRecoversOnFirstValidSample(t *testing.T) {
 	coolingTickAfter(d, clock, state, true, 3*time.Second)
 	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
 }
+
+func TestCoolingTick_UnacknowledgedWriteThenRevertIsWritten(t *testing.T) {
+	coolingUseProfile(t, "CoolHot", coolingHotProbeProfile())
+	d, hub, clock := newCoolingTickDevice(1)
+	d.Devices[0].Profile = "CoolHot"
+	state := newCoolingTickState()
+
+	hub.probes[0].tenths = 700
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
+
+	// 40 % goes out and the hub never answers
+	hub.probes[0].tenths = 500
+	hub.onSpeedWrite = func() { hub.readErr = errUSB }
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	hub.onSpeedWrite = nil
+	hub.readErr = nil
+	if got := coolingLastSpeed(t, hub, 0); got != 40 || len(hub.speedWrites) != 2 {
+		t.Fatalf("failing tick: last speed %d in %d writes, want 40 in 2", got, len(hub.speedWrites))
+	}
+
+	// The probe is hot again before the next tick: 100 % must be sent
+	hub.probes[0].tenths = 700
+	coolingTickAfter(d, clock, state, true, 3*time.Second)
+	if len(hub.speedWrites) != 3 {
+		t.Fatalf("speed writes after reverting to the confirmed duty = %d, want 3", len(hub.speedWrites))
+	}
+	if got := coolingLastSpeed(t, hub, 0); got != 100 {
+		t.Fatalf("fan duty written after reverting = %d, want 100", got)
+	}
+	if channel := channelOf(t, d.Snapshot(), 0); channel.Duty != 100 || !channel.DutyConfirmed {
+		t.Fatalf("after reverting: duty %d confirmed %v, want 100 confirmed", channel.Duty, channel.DutyConfirmed)
+	}
+}

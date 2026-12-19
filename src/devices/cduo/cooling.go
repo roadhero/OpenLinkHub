@@ -187,17 +187,23 @@ func (c *coolingChannel) shouldWrite(duty byte, now time.Time) bool {
 	return now.Sub(c.lastWrite) >= coolingResendInterval
 }
 
-// wrote will record a write the device confirmed. A failed write must not be
-// recorded, so the next tick tries again.
+// wrote will record a write the device confirmed.
 func (c *coolingChannel) wrote(duty byte, now time.Time) {
 	c.lastDuty = duty
 	c.lastWrite = now
 	c.written = true
 }
 
+// failed will record a write the device did not confirm. What the device is
+// set to is unknown from here on, so the next duty is sent even when it
+// equals the last confirmed one.
+func (c *coolingChannel) failed() {
+	c.written = false
+}
+
 // decide will run one tick for a channel. prev is the duty requested on the
-// previous tick. The caller sends the duty when write is set and calls wrote
-// only when the device confirmed it.
+// previous tick. The caller sends the duty when write is set, then calls
+// wrote when the device confirmed it and failed when it did not.
 //
 // A profile with a fallback speed holds the probe fault for
 // coolingRecoverAfter after the probe returns. During that hold a valid

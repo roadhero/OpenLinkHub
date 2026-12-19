@@ -2911,10 +2911,18 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 	d.stateMu.Unlock()
 
 	// One attempt per tick. A speed is marked as written only when the device
-	// acknowledged it, so a failed write is tried again on the next tick.
-	if len(pending) > 0 && d.setSpeed(pending, 0) {
+	// acknowledged it. After a failed write every channel in it is sent again
+	// on the next tick, whatever its speed is by then.
+	if len(pending) == 0 {
+		return
+	}
+	if d.setSpeed(pending, 0) {
 		for channelId, speed := range pending {
 			state.channels[channelId].wrote(speed, now)
+		}
+	} else {
+		for channelId := range pending {
+			state.channels[channelId].failed()
 		}
 	}
 }

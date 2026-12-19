@@ -62,7 +62,8 @@ func coolingHotStepProfile() *temperatures.TemperatureProfileData {
 }
 
 // coolingLoop drives one channel the way the speed loop does: one decision and
-// at most one write attempt per tick, with wrote() only after a confirmed write.
+// at most one write attempt per tick, wrote() after a confirmed write and
+// failed() after one that was not.
 type coolingLoop struct {
 	channel  coolingChannel
 	profile  *temperatures.TemperatureProfileData
@@ -85,6 +86,7 @@ func (l *coolingLoop) tick(now time.Time, temp float32, valid bool) coolingDecis
 		l.attempts = append(l.attempts, decision.duty)
 		if l.failNext {
 			l.failNext = false
+			l.channel.failed()
 		} else {
 			l.writes = append(l.writes, decision.duty)
 			l.channel.wrote(decision.duty, now)
@@ -634,5 +636,31 @@ func TestCoolingWriteFailure_RetriedNextTickOnly(t *testing.T) {
 	loop.tick(coolingAt(42), 44, true)
 	if len(loop.attempts) != 5 || len(loop.writes) != 3 {
 		t.Fatalf("after failed re-send: attempts %v writes %v, want 5 attempts and 3 confirmed", loop.attempts, loop.writes)
+	}
+}
+
+func TestCoolingWriteFailure_RevertToConfirmedDutyIsStillWritten(t *testing.T) {
+	loop := newCoolingLoop(coolingHotGraphProfile(), true)
+	loop.tick(coolingAt(0), 70, true)
+	if len(loop.writes) != 1 || loop.writes[0] != 100 {
+		t.Fatalf("writes = %v, want 100 confirmed", loop.writes)
+	}
+
+	// 40 % is sent and the acknowledgement is lost: the hub may be at either duty
+	loop.failNext = true
+	loop.tick(coolingAt(3), 50, true)
+	if len(loop.attempts) != 2 || loop.attempts[1] != 40 || len(loop.writes) != 1 {
+		t.Fatalf("after the failed write: attempts %v writes %v, want a failed attempt at 40", loop.attempts, loop.writes)
+	}
+
+	// Back to the last confirmed duty: it has to be sent, not assumed
+	decision := loop.tick(coolingAt(6), 70, true)
+	if !decision.write || len(loop.writes) != 2 || loop.writes[1] != 100 {
+		t.Fatalf("after reverting: decision %+v writes %v, want 100 written again", decision, loop.writes)
+	}
+
+	// Confirmed again: quiet until the re-send interval
+	if decision = loop.tick(coolingAt(9), 70, true); decision.write {
+		t.Fatalf("tick after the confirmed write = %+v, want no write", decision)
 	}
 }
