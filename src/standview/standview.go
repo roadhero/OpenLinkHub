@@ -72,6 +72,10 @@ type Channel struct {
 	DutyAt        time.Time // zero = never
 	CoolingState  string    // "", "ok", "probe_unavailable", "manual"
 	FallbackDuty  int       // 0 when not in fallback
+
+	// SensorChannelId is, for a fan, the probe channel its curve reads. -1
+	// when the curve reads something else, in manual mode and for probes.
+	SensorChannelId int
 }
 
 // Input is one reading of the controller, as plain values.
@@ -134,10 +138,11 @@ type DutyStatus struct {
 }
 
 type CoolingStatus struct {
-	ProbeFault     bool   `json:"probeFault"`
-	FallbackActive bool   `json:"fallbackActive"`
-	FallbackDuty   *int   `json:"fallbackDuty"`
-	Profile        string `json:"profile"`
+	ProbeFault      bool   `json:"probeFault"`
+	FallbackActive  bool   `json:"fallbackActive"`
+	FallbackDuty    *int   `json:"fallbackDuty"`
+	SensorChannelId *int   `json:"sensorChannelId"`
+	Profile         string `json:"profile"`
 }
 
 // HistoryStatus carries HistoryBuckets entries, oldest first. The last entry
@@ -171,11 +176,12 @@ type View struct {
 	newestAt   time.Time
 	lastTemp   float64
 	hasTemp    bool
+	shownProbe int // channel id the history belongs to, -1 until one is known
 }
 
 // New returns a View whose uptime starts at now().
 func New(now func() time.Time, source func() Input) *View {
-	return &View{now: now, source: source, start: now()}
+	return &View{now: now, source: source, start: now(), shownProbe: -1}
 }
 
 // Sample reads the source once and updates the history and the stall timer.
@@ -191,9 +197,21 @@ func (v *View) Sample() {
 	v.sampleAt = now
 
 	live := in.Present && in.Online
-	fan, probe := pickChannels(in.Channels)
+	fan, probe, shown := pickChannels(in)
 	fanValid := live && fan != nil && fan.Valid
 	probeValid := live && probe != nil && probe.Valid
+
+	// The history and the last valid value belong to one probe. When another
+	// one is shown they start over; a controller that is briefly not found
+	// names no probe and changes nothing.
+	if shown >= 0 && shown != v.shownProbe {
+		if v.shownProbe >= 0 {
+			v.ring = [HistoryBuckets]bucket{}
+			v.newestAt = time.Time{}
+			v.hasTemp = false
+		}
+		v.shownProbe = shown
+	}
 
 	index := v.bucketIndex(now)
 	v.advance(index)
@@ -246,7 +264,7 @@ func (v *View) Status() Status {
 	}
 
 	live := in.Present && in.Online
-	fan, probe := pickChannels(in.Channels)
+	fan, probe, _ := pickChannels(in)
 
 	status := Status{
 		V:               statusVersion,
@@ -298,6 +316,9 @@ func (v *View) Status() Status {
 			duty := fan.FallbackDuty
 			status.Cooling.FallbackActive = true
 			status.Cooling.FallbackDuty = &duty
+		}
+		if sensor := sensorChannel(in, fan); sensor >= 0 {
+			status.Cooling.SensorChannelId = &sensor
 		}
 
 		if fan.Duty >= 0 {
@@ -377,18 +398,54 @@ func deriveFaults(f faultFacts) []string {
 	return faults
 }
 
-// pickChannels returns the lowest-numbered fan and probe channels, or nil.
-func pickChannels(channels []Channel) (fan, probe *Channel) {
+// sensorChannel returns the probe channel the fan's curve reads, or -1 when
+// the speed loop is not driving the fan from one of the hub's probes.
+func sensorChannel(in Input, fan *Channel) int {
+	if fan == nil || in.Manual || fan.CoolingState == coolingManual || fan.SensorChannelId < 0 {
+		return -1
+	}
+	return fan.SensorChannelId
+}
+
+// pickChannels returns the lowest-numbered fan and the probe to show, or nil,
+// and the channel id that probe has or would have (-1 when there is none).
+//
+// When the fan's curve reads a probe, that is the probe shown, also when
+// nothing is fitted on its port: another probe's reading is not the control
+// input. Otherwise it is the lowest-numbered probe.
+func pickChannels(in Input) (fan, probe *Channel, shown int) {
+	channels := in.Channels
 	for i := range channels {
 		channel := &channels[i]
 		if channel.IsFan && (fan == nil || channel.ChannelId < fan.ChannelId) {
 			fan = channel
 		}
-		if channel.IsProbe && (probe == nil || channel.ChannelId < probe.ChannelId) {
+	}
+
+	sensor := sensorChannel(in, fan)
+	for i := range channels {
+		channel := &channels[i]
+		if !channel.IsProbe {
+			continue
+		}
+		if sensor >= 0 {
+			if channel.ChannelId == sensor {
+				probe = channel
+			}
+		} else if probe == nil || channel.ChannelId < probe.ChannelId {
 			probe = channel
 		}
 	}
-	return fan, probe
+
+	switch {
+	case sensor >= 0:
+		shown = sensor
+	case probe != nil:
+		shown = probe.ChannelId
+	default:
+		shown = -1
+	}
+	return fan, probe, shown
 }
 
 func (v *View) bucketIndex(now time.Time) int64 {

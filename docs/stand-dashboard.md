@@ -48,11 +48,20 @@ never `0`; ages are milliseconds since the last valid read.
 | `probe` | `channelId`, `label`, `present`, `valid`, `stale`, `tempC`, `ageMs`, `lastValidTempC`. |
 | `fan` | `channelId`, `present`, `valid`, `stale`, `rpm`, `ageMs`. A valid `rpm` of `0` is a real reading. |
 | `duty` | `known`, `percent`, `confirmed`, `source` (`curve`, `manual`, `fallback`, `startup`), `ageMs`. |
-| `cooling` | `probeFault`, `fallbackActive`, `fallbackDuty`, `profile`. |
+| `cooling` | `probeFault`, `fallbackActive`, `fallbackDuty`, `sensorChannelId` (the probe channel the fan's curve reads, `null` when it reads none), `profile`. |
 | `history` | `stepMs`, `newestAgeMs`, `tempC`: 120 entries, oldest first, `null` where no valid sample exists. |
 
-The fan is the lowest-numbered fan channel of the DUO and the probe the
-lowest-numbered probe channel. The first figure is titled with the probe's
+The fan is the lowest-numbered fan channel of the DUO.
+
+The probe is the control input: in automatic mode, when the fan's temperature
+profile reads one of the DUO's probes, `probe` describes that channel
+(`cooling.sensorChannelId`), and nothing else. If no probe is fitted there,
+`probe.present` is `false` and every probe number is `null`, even when another
+probe of the DUO reads fine; the page then shows `—`, the "Probe unavailable"
+panel and the channel the curve reads. In manual mode, and when the curve
+reads another kind of sensor, there is no sensor channel and `probe` is the
+lowest-numbered probe channel. The history belongs to the probe shown and
+starts over when that changes. The first figure is titled with the probe's
 saved label; a probe that still has the default `Set Label` is shown as
 "Stand temperature".
 
@@ -78,7 +87,7 @@ keeps the trend. Every state changes text, never colour alone.
 | Service unreachable | `No data` / `Service unreachable` | all `—` | Panel: the page cannot reach OpenLinkHub; time since last contact. |
 | Controller offline | `No control` / `Controller offline` | all `—` | Panel: the DUO is not answering over USB; time since last contact. |
 | Starting up | `Starting` / `Looking for DUO` | all `—` | Panel: waiting for the first readings. |
-| Probe unavailable | badge `Probe unavailable`, `Fallback` when a fallback duty is active | temperature `—` with the last valid value and its age, or the live value once the probe answers again; fan and PWM live | Panel: fallback duty in use, last valid reading. While the probe is back but the curve has not resumed (15 s of valid readings), the panel says so. |
+| Probe unavailable | badge `Probe unavailable`, `Fallback` when a fallback duty is active | temperature `—` with the last valid value and its age, or the live value once the probe answers again; fan and PWM live | Panel: fallback duty in use, last valid reading. While the curve's own probe is reading again but the curve has not resumed (15 s of valid readings), the panel says so; a reading from any other probe does not count. |
 | Fan not turning | badge `Fan not turning` | fan `0 RPM` with the requested duty | Panel: 0 RPM while a duty is requested. |
 | No fan signal | badge `No fan signal` | fan `—`, `no tach reading` | Panel: speed is unknown. |
 | Data stale | badge `Data stale` | old values dimmed with `held · N s old`; `—` after 60 s | Trend with a gap at the right, no latest dot. |
@@ -101,6 +110,7 @@ Freshness on the page:
 
 `static/stand/fixtures/*.json` are complete API response bodies, one per
 state: `normal`, `manual`, `probe-unavailable`, `probe-recovering`, `probe-missing`,
+`probe-unfitted` (curve bound to an empty probe port while another probe reads),
 `controller-offline`, `stale`, `fan-stalled`, `fan-no-signal`, `starting`,
 `restart-gap`, `max-width`.
 `go test ./src/standview/` decodes each of them into the status type with

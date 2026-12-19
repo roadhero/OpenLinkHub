@@ -42,6 +42,7 @@
       "probeFault": false,
       "fallbackActive": false,
       "fallbackDuty": null,
+      "sensorChannelId": 2,
       "profile": "Stand"
     },
     "history": {

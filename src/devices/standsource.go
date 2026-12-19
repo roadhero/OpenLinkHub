@@ -84,20 +84,21 @@ func standInput(snapshot cduo.Snapshot, manual bool) standview.Input {
 			label = standProbeLabel
 		}
 		in.Channels = append(in.Channels, standview.Channel{
-			ChannelId:     channel.ChannelId,
-			IsFan:         channel.IsFan,
-			IsProbe:       channel.IsProbe,
-			Label:         label,
-			Profile:       channel.Profile,
-			Valid:         channel.Valid,
-			LastValidAt:   channel.LastValidAt,
-			Rpm:           channel.Rpm,
-			TempC:         channel.TempC,
-			Duty:          channel.Duty,
-			DutyConfirmed: channel.DutyConfirmed,
-			DutyAt:        channel.DutyAt,
-			CoolingState:  channel.CoolingState,
-			FallbackDuty:  channel.FallbackDuty,
+			ChannelId:       channel.ChannelId,
+			IsFan:           channel.IsFan,
+			IsProbe:         channel.IsProbe,
+			Label:           label,
+			Profile:         channel.Profile,
+			Valid:           channel.Valid,
+			LastValidAt:     channel.LastValidAt,
+			Rpm:             channel.Rpm,
+			TempC:           channel.TempC,
+			Duty:            channel.Duty,
+			DutyConfirmed:   channel.DutyConfirmed,
+			DutyAt:          channel.DutyAt,
+			CoolingState:    channel.CoolingState,
+			FallbackDuty:    channel.FallbackDuty,
+			SensorChannelId: channel.SensorChannelId,
 		})
 	}
 	return in

@@ -199,13 +199,20 @@
             if (data.cooling.fallbackActive) {
                 panel.line1 = 'Fan held at fallback duty ' + percent(data.cooling.fallbackDuty) +
                     ' until the probe returns.';
-            } else if (data.mode === 'manual') {
-                panel.line1 = 'No temperature reading from the stand probe. Fan speed is set manually.';
-            } else {
+            } else if (data.cooling.probeFault) {
                 panel.line1 = 'Automatic cooling has no temperature input.';
+            } else {
+                // Not the cooling loop's verdict: the probe has simply never read.
+                panel.line1 = 'No temperature reading from the stand probe.' +
+                    (data.mode === 'manual' ? ' Fan speed is set manually.' : '');
             }
-            if (probe.state === 'live') {
+            // data.probe is the probe the curve reads. Only a valid reading
+            // from that one means the cooling loop is about to recover.
+            if (data.cooling.probeFault && probe.state === 'live') {
                 panel.line2 = 'The probe is reading again. The curve resumes after 15 s of valid readings.';
+            } else if (data.cooling.sensorChannelId !== null && !data.probe.present) {
+                panel.line2 = 'The curve reads probe channel ' + data.cooling.sensorChannelId +
+                    ', where the DUO reports no probe.';
             } else if (lastTemp !== null && probe.ageMs !== null) {
                 panel.line2 = 'Last valid reading ' + formatTemp(lastTemp) + NBSP + '°C, ' +
                     formatAge(probe.ageMs) + ' ago.';

@@ -36,6 +36,7 @@ type fakeSource struct {
 	confirmed    bool
 	coolingState string
 	fallbackDuty int
+	sensor       int // probe channel the curve is bound to
 
 	hasProbe   bool
 	probeReads bool
@@ -62,6 +63,7 @@ func newHealthySource(clock *fakeClock) *fakeSource {
 		duty:         58,
 		confirmed:    true,
 		coolingState: "ok",
+		sensor:       2,
 		hasProbe:     true,
 		probeReads:   true,
 		tempC:        35.8,
@@ -86,13 +88,13 @@ func (s *fakeSource) Input() Input {
 		if s.online && s.probeReads {
 			s.probeAt = now
 		}
-		probe := Channel{ChannelId: 2, IsProbe: true, Label: "Stand temperature", LastValidAt: s.probeAt}
+		probe := Channel{ChannelId: 2, IsProbe: true, Label: "Stand temperature", LastValidAt: s.probeAt, SensorChannelId: -1}
 		if s.online && s.probeReads && !s.probeGone {
 			probe.Valid = true
 			probe.TempC = s.tempC
 		}
 		in.Channels = append(in.Channels,
-			Channel{ChannelId: 3, IsProbe: true, Valid: true, TempC: 99, LastValidAt: now},
+			Channel{ChannelId: 3, IsProbe: true, Valid: true, TempC: 99, LastValidAt: now, SensorChannelId: -1},
 			probe,
 		)
 	}
@@ -110,13 +112,19 @@ func (s *fakeSource) Input() Input {
 			DutyAt:        s.dutyAt,
 			CoolingState:  s.coolingState,
 			FallbackDuty:  s.fallbackDuty,
+
+			SensorChannelId: -1,
+		}
+		// As the driver does: known only while the speed loop drives the fan.
+		if s.coolingState == "ok" || s.coolingState == "probe_unavailable" {
+			fan.SensorChannelId = s.sensor
 		}
 		if s.online && s.fanReads && !s.fanStale {
 			fan.Valid = true
 			fan.Rpm = s.rpm
 		}
 		in.Channels = append(in.Channels,
-			Channel{ChannelId: 1, IsFan: true, Valid: true, Rpm: 7777, Duty: 11, LastValidAt: now},
+			Channel{ChannelId: 1, IsFan: true, Valid: true, Rpm: 7777, Duty: 11, LastValidAt: now, SensorChannelId: -1},
 			fan,
 		)
 	}
@@ -757,7 +765,7 @@ func TestUnknownNumbersAreNullInJSON(t *testing.T) {
 		`"probe":{"channelId":null,"label":"","present":false,"valid":false,"stale":false,"tempC":null,"ageMs":null,"lastValidTempC":null}`,
 		`"fan":{"channelId":null,"present":false,"valid":false,"stale":false,"rpm":null,"ageMs":null}`,
 		`"duty":{"known":false,"percent":null,"confirmed":false,"source":"startup","ageMs":null}`,
-		`"cooling":{"probeFault":false,"fallbackActive":false,"fallbackDuty":null,"profile":""}`,
+		`"cooling":{"probeFault":false,"fallbackActive":false,"fallbackDuty":null,"sensorChannelId":null,"profile":""}`,
 		`"history":{"stepMs":5000,"newestAgeMs":null,"tempC":[null,`,
 	} {
 		if !strings.Contains(body, want) {
@@ -820,5 +828,165 @@ func TestProbeNeverSeenIsUnavailable(t *testing.T) {
 				t.Fatalf("probe = %+v, want nulls", status.Probe)
 			}
 		})
+	}
+}
+
+func wantSensor(t *testing.T, status Status, want int) {
+	t.Helper()
+	if status.Cooling.SensorChannelId == nil || *status.Cooling.SensorChannelId != want {
+		t.Fatalf("cooling.sensorChannelId = %v, want %d", status.Cooling.SensorChannelId, want)
+	}
+}
+
+// In automatic mode the probe shown is the one the curve reads, not simply
+// the lowest probe channel.
+func TestProbeIsTheCurveSensorChannel(t *testing.T) {
+	clock := newFakeClock()
+	source := newHealthySource(clock)
+	source.sensor = 3 // the second probe; the fake reads 99 degrees there
+	view := newView(clock, source)
+	run(view, clock, 20*time.Second)
+	status := view.Status()
+
+	wantFaults(t, status)
+	wantSensor(t, status, 3)
+	if status.Probe.ChannelId == nil || *status.Probe.ChannelId != 3 ||
+		status.Probe.TempC == nil || *status.Probe.TempC != 99 {
+		t.Fatalf("probe = %+v, want channel 3 at 99", status.Probe)
+	}
+	if status.Probe.LastValidTempC == nil || *status.Probe.LastValidTempC != 99 {
+		t.Fatalf("probe.lastValidTempC = %v, want 99", status.Probe.LastValidTempC)
+	}
+	last := status.History.TempC[HistoryBuckets-1]
+	if last == nil || *last != 99 {
+		t.Fatalf("history must follow the curve's probe, newest = %v", last)
+	}
+}
+
+// The curve is bound to a probe port with nothing on it while another probe
+// reads fine. The healthy probe is not the control input and must not be
+// reported as if it were.
+func TestCurveBoundToUnfittedProbe(t *testing.T) {
+	tests := []struct {
+		name   string
+		sensor int
+	}{
+		{"channel does not exist", 5},
+		{"channel is a fan", 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clock := newFakeClock()
+			source := newHealthySource(clock)
+			source.sensor = test.sensor
+			source.coolingState = "probe_unavailable"
+			source.fallbackDuty = 100
+			source.duty = 100
+			view := newView(clock, source)
+			run(view, clock, 90*time.Second)
+			status := view.Status()
+
+			wantFaults(t, status, FaultProbeUnavailable)
+			wantSensor(t, status, test.sensor)
+			if !status.Cooling.ProbeFault || !status.Cooling.FallbackActive {
+				t.Fatalf("cooling = %+v", status.Cooling)
+			}
+			probe := status.Probe
+			if probe.Present || probe.Valid || probe.Stale || probe.ChannelId != nil ||
+				probe.TempC != nil || probe.AgeMs != nil || probe.LastValidTempC != nil {
+				t.Fatalf("probe = %+v, want an absent probe with nulls", probe)
+			}
+			for i, value := range status.History.TempC {
+				if value != nil {
+					t.Fatalf("history bucket %d = %v, want null: the other probe is not the curve's input", i, *value)
+				}
+			}
+			if status.History.NewestAgeMs != nil {
+				t.Fatalf("history.newestAgeMs = %d, want null", *status.History.NewestAgeMs)
+			}
+		})
+	}
+}
+
+// Without a sensor channel (manual mode, or a curve on another sensor) the
+// lowest probe is shown and no sensor channel is reported.
+func TestProbeFallsBackToLowestWithoutSensorChannel(t *testing.T) {
+	tests := []struct {
+		name         string
+		manual       bool
+		coolingState string
+		sensor       int
+	}{
+		{"manual", true, "manual", 3},
+		{"curve on another sensor", false, "ok", -1},
+		{"before the first speed loop pass", false, "", 3},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clock := newFakeClock()
+			source := newHealthySource(clock)
+			source.manual = test.manual
+			source.coolingState = test.coolingState
+			source.sensor = test.sensor
+			view := newView(clock, source)
+			run(view, clock, 20*time.Second)
+			status := view.Status()
+
+			if status.Cooling.SensorChannelId != nil {
+				t.Fatalf("cooling.sensorChannelId = %d, want null", *status.Cooling.SensorChannelId)
+			}
+			if status.Probe.ChannelId == nil || *status.Probe.ChannelId != 2 {
+				t.Fatalf("probe.channelId = %v, want the lowest probe, 2", status.Probe.ChannelId)
+			}
+		})
+	}
+}
+
+// Readings of one probe must not be shown as the history or the last valid
+// value of another.
+func TestHistoryRestartsWhenTheShownProbeChanges(t *testing.T) {
+	clock := newFakeClock()
+	source := newHealthySource(clock)
+	view := newView(clock, source)
+	run(view, clock, 60*time.Second) // probe 2 at 35.8
+
+	source.sensor = 3 // the profile now reads the second probe, at 99
+	run(view, clock, 1*time.Second)
+	status := view.Status()
+
+	set := 0
+	for i, value := range status.History.TempC {
+		if value == nil {
+			continue
+		}
+		set++
+		if *value != 99 {
+			t.Fatalf("history bucket %d = %v, a reading of the previous probe", i, *value)
+		}
+	}
+	if set != 1 {
+		t.Fatalf("history has %d entries, want only the new probe's first", set)
+	}
+	if status.Probe.LastValidTempC == nil || *status.Probe.LastValidTempC != 99 {
+		t.Fatalf("probe.lastValidTempC = %v, want 99", status.Probe.LastValidTempC)
+	}
+}
+
+// A controller that drops out of the registry and comes back shows the same
+// probe again: the history is kept.
+func TestHistoryKeptAcrossMissingController(t *testing.T) {
+	clock := newFakeClock()
+	source := newHealthySource(clock)
+	view := newView(clock, source)
+	run(view, clock, 30*time.Second)
+
+	source.present = false
+	run(view, clock, 5*time.Second)
+	source.present = true
+	run(view, clock, 5*time.Second)
+
+	history := view.Status().History.TempC
+	if history[HistoryBuckets-8] == nil {
+		t.Fatal("readings from before the gap must still be in the history")
 	}
 }

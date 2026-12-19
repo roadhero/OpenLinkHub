@@ -30,6 +30,7 @@ var wantFixtures = []string{
 	"probe-missing",
 	"probe-recovering",
 	"probe-unavailable",
+	"probe-unfitted",
 	"restart-gap",
 	"stale",
 	"starting",

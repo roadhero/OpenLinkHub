@@ -38,10 +38,10 @@ func (f *fakeDuo) Snapshot() cduo.Snapshot {
 		Now:        now,
 		Channels: []cduo.ChannelSnapshot{
 			{ChannelId: 0, IsFan: true, Label: "Set Label", Profile: "Stand", Valid: true, LastValidAt: now,
-				Rpm: 1240, Duty: 58, DutyConfirmed: true, DutyAt: now, CoolingState: "ok"},
-			{ChannelId: 1, IsFan: true, Label: "Set Label", Profile: "Normal", Duty: -1},
-			{ChannelId: 2, IsProbe: true, Label: "Set Label", Valid: true, LastValidAt: now, TempC: 35.8, Duty: -1},
-			{ChannelId: 3, IsProbe: true, Label: "Set Label", Duty: -1},
+				Rpm: 1240, Duty: 58, DutyConfirmed: true, DutyAt: now, CoolingState: "ok", SensorChannelId: 2},
+			{ChannelId: 1, IsFan: true, Label: "Set Label", Profile: "Normal", Duty: -1, SensorChannelId: -1},
+			{ChannelId: 2, IsProbe: true, Label: "Set Label", Valid: true, LastValidAt: now, TempC: 35.8, Duty: -1, SensorChannelId: -1},
+			{ChannelId: 3, IsProbe: true, Label: "Set Label", Duty: -1, SensorChannelId: -1},
 		},
 	}
 	if f.edit != nil {
@@ -156,6 +156,7 @@ func TestStandInputCopiesEveryChannelField(t *testing.T) {
 		ChannelId: 5, IsFan: true, Label: "Fan A", Profile: "Stand", Valid: true,
 		LastValidAt: now.Add(-time.Second), Rpm: 900, TempC: 1.5, Duty: 40, DutyConfirmed: true,
 		DutyAt: now.Add(-2 * time.Second), CoolingState: "probe_unavailable", FallbackDuty: 60,
+		SensorChannelId: 2,
 	}
 	snapshot := cduo.Snapshot{Online: true, LastReadAt: now.Add(-3 * time.Second), Now: now,
 		Channels: []cduo.ChannelSnapshot{channel}}
@@ -167,6 +168,7 @@ func TestStandInputCopiesEveryChannelField(t *testing.T) {
 			ChannelId: 5, IsFan: true, Label: "Fan A", Profile: "Stand", Valid: true,
 			LastValidAt: channel.LastValidAt, Rpm: 900, TempC: 1.5, Duty: 40, DutyConfirmed: true,
 			DutyAt: channel.DutyAt, CoolingState: "probe_unavailable", FallbackDuty: 60,
+			SensorChannelId: 2,
 		}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -177,6 +179,7 @@ func TestStandInputCopiesEveryChannelField(t *testing.T) {
 func TestStandManual(t *testing.T) {
 	clock, view := newStandCase(t, true, func(snapshot *cduo.Snapshot) {
 		snapshot.Channels[0].CoolingState = "manual"
+		snapshot.Channels[0].SensorChannelId = -1
 		snapshot.Channels[0].Duty = 50
 	})
 	status := standStatus(clock, view, 20*time.Second)
@@ -190,6 +193,7 @@ func TestStandManual(t *testing.T) {
 func TestStandStartupBeforeFirstSpeedLoopPass(t *testing.T) {
 	clock, view := newStandCase(t, false, func(snapshot *cduo.Snapshot) {
 		snapshot.Channels[0].CoolingState = ""
+		snapshot.Channels[0].SensorChannelId = -1
 	})
 	status := standStatus(clock, view, 2*time.Second)
 
@@ -366,5 +370,67 @@ func TestStandPicksLowestSerial(t *testing.T) {
 
 	if status.Fan.Rpm == nil || *status.Fan.Rpm != 777 {
 		t.Fatalf("fan = %+v, want the DUO with the lowest serial", status.Fan)
+	}
+}
+
+// As measured on the rig: the fan's curve is bound to probe channel 1, where
+// nothing is fitted, while the probe on channel 2 reads fine. That reading is
+// not the control input and must not be passed off as it.
+func TestStandCurveBoundToUnfittedProbe(t *testing.T) {
+	clock, view := newStandCase(t, false, func(snapshot *cduo.Snapshot) {
+		now := snapshot.Now
+		snapshot.Channels = []cduo.ChannelSnapshot{
+			{ChannelId: 0, IsFan: true, Label: "Set Label", Profile: "badprobe", Valid: true, LastValidAt: now,
+				Rpm: 2186, Duty: 100, DutyConfirmed: true, DutyAt: now,
+				CoolingState: "probe_unavailable", FallbackDuty: 100, SensorChannelId: 1},
+			{ChannelId: 2, IsProbe: true, Label: "Set Label", Valid: true, LastValidAt: now, TempC: 22.1,
+				Duty: -1, SensorChannelId: -1},
+		}
+	})
+	status := standStatus(clock, view, 90*time.Second)
+
+	wantStandFaults(t, status, standview.FaultProbeUnavailable)
+	if status.Cooling.SensorChannelId == nil || *status.Cooling.SensorChannelId != 1 {
+		t.Fatalf("cooling.sensorChannelId = %v, want 1", status.Cooling.SensorChannelId)
+	}
+	if !status.Cooling.ProbeFault || !status.Cooling.FallbackActive ||
+		status.Duty.Source != standview.SourceFallback {
+		t.Fatalf("cooling = %+v, duty = %+v", status.Cooling, status.Duty)
+	}
+	probe := status.Probe
+	if probe.Present || probe.Valid || probe.ChannelId != nil || probe.TempC != nil ||
+		probe.AgeMs != nil || probe.LastValidTempC != nil {
+		t.Fatalf("probe = %+v, want the unfitted probe: absent with nulls", probe)
+	}
+	for i, value := range status.History.TempC {
+		if value != nil {
+			t.Fatalf("history bucket %d = %v, want null", i, *value)
+		}
+	}
+	if status.Fan.Rpm == nil || *status.Fan.Rpm != 2186 {
+		t.Fatalf("fan must stay live: %+v", status.Fan)
+	}
+}
+
+// The same hub in manual mode has no curve: the fitted probe is shown.
+func TestStandManualShowsLowestProbe(t *testing.T) {
+	clock, view := newStandCase(t, true, func(snapshot *cduo.Snapshot) {
+		now := snapshot.Now
+		snapshot.Channels = []cduo.ChannelSnapshot{
+			{ChannelId: 0, IsFan: true, Valid: true, LastValidAt: now, Rpm: 1163, Duty: 50, DutyConfirmed: true,
+				DutyAt: now, CoolingState: "manual", SensorChannelId: -1},
+			{ChannelId: 2, IsProbe: true, Label: "Set Label", Valid: true, LastValidAt: now, TempC: 22.1,
+				Duty: -1, SensorChannelId: -1},
+		}
+	})
+	status := standStatus(clock, view, 20*time.Second)
+
+	wantStandFaults(t, status)
+	if status.Cooling.SensorChannelId != nil {
+		t.Fatalf("cooling.sensorChannelId = %d, want null", *status.Cooling.SensorChannelId)
+	}
+	if status.Probe.ChannelId == nil || *status.Probe.ChannelId != 2 ||
+		status.Probe.TempC == nil || *status.Probe.TempC != 22.1 {
+		t.Fatalf("probe = %+v, want channel 2 at 22.1", status.Probe)
 	}
 }
