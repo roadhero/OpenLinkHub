@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1024, initial-scale=1">
+<title>MacBook cooling stand</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="stand.css">
+</head>
+<body>
+<div id="stage">
+    <div id="overflow-bar" hidden></div>
+
+    <svg id="icon" viewBox="-17 -17 34 34" aria-hidden="true">
+        <g id="blade">
+            <path d="M0.6 -2.6 C1.5 -8 6 -11.5 12 -11.2 A16.4 16.4 0 0 0 -2.6 -16.2 C-4.6 -11 -3.6 -6 0.6 -2.6 Z"/>
+        </g>
+        <use href="#blade" transform="rotate(72)"/>
+        <use href="#blade" transform="rotate(144)"/>
+        <use href="#blade" transform="rotate(216)"/>
+        <use href="#blade" transform="rotate(288)"/>
+        <circle r="1.6" class="hub"/>
+    </svg>
+    <h1 id="title">MacBook cooling stand</h1>
+    <div id="cluster">
+        <span id="badge" hidden></span>
+        <span id="mode"><span id="mode-dot"></span><span id="mode-text"></span></span>
+        <span id="cluster-divider"></span>
+        <span id="conn"></span>
+    </div>
+    <div class="rule" id="rule-top"></div>
+
+    <div class="label" id="temp-label">Stand temperature</div>
+    <div class="figure" id="temp"><span class="value"></span><span class="unit">°C</span></div>
+    <div class="sub" id="temp-sub"></div>
+
+    <div class="divider" id="divider-1"></div>
+
+    <div class="label" id="fan-label">Fan speed</div>
+    <div class="figure" id="fan"><span class="value"></span><span class="unit">RPM</span></div>
+    <div class="sub" id="fan-sub"></div>
+
+    <div class="divider" id="divider-2"></div>
+
+    <div class="label" id="pwm-label">PWM request</div>
+    <div class="figure" id="pwm"><span class="value"></span><span class="unit">%</span></div>
+    <div class="sub" id="pwm-sub"></div>
+
+    <div class="rule" id="rule-mid"></div>
+
+    <div id="trend">
+        <div id="trend-title">Probe 1</div>
+        <div id="trend-range">Last 10 minutes</div>
+        <svg id="plot" viewBox="0 0 1024 600" aria-hidden="true"></svg>
+    </div>
+
+    <div id="panel" hidden>
+        <div id="panel-title"></div>
+        <div id="panel-line1"></div>
+        <div id="panel-line2"></div>
+    </div>
+
+    <div id="footer-left"></div>
+    <div id="footer-debug" hidden></div>
+    <div id="footer-right" hidden>Sample data</div>
+</div>
+<script src="stand.js"></script>
+</body>
+</html>

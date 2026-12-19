@@ -1,0 +1,53 @@
+{
+  "code": 200,
+  "status": 1,
+  "data": {
+    "v": 1,
+    "serviceUptimeMs": 4000,
+    "mode": "automatic",
+    "faults": [
+      "starting"
+    ],
+    "controller": {
+      "present": false,
+      "online": false,
+      "lastReadAgeMs": null
+    },
+    "probe": {
+      "channelId": null,
+      "label": "",
+      "present": false,
+      "valid": false,
+      "stale": false,
+      "tempC": null,
+      "ageMs": null,
+      "lastValidTempC": null
+    },
+    "fan": {
+      "channelId": null,
+      "present": false,
+      "valid": false,
+      "stale": false,
+      "rpm": null,
+      "ageMs": null
+    },
+    "duty": {
+      "known": false,
+      "percent": null,
+      "confirmed": false,
+      "source": "startup",
+      "ageMs": null
+    },
+    "cooling": {
+      "probeFault": false,
+      "fallbackActive": false,
+      "fallbackDuty": null,
+      "profile": ""
+    },
+    "history": {
+      "stepMs": 5000,
+      "newestAgeMs": null,
+      "tempC": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]
+    }
+  }
+}
