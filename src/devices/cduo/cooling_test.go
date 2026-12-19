@@ -2,6 +2,7 @@ package cduo
 
 import (
 	"OpenLinkHub/src/temperatures"
+	"math"
 	"testing"
 	"time"
 )
@@ -687,5 +688,30 @@ func TestCoolingWriteFailure_RetriedWhenNoStepMatchesAfterwards(t *testing.T) {
 	decision := loop.tick(coolingAt(6), 95, true)
 	if decision.duty != 100 || !decision.write || len(loop.writes) != 2 {
 		t.Fatalf("out-of-range tick after a failed write = %+v writes %v, want 100 retried", decision, loop.writes)
+	}
+}
+
+func TestCoolingHysteresis_NotANumberDoesNotStick(t *testing.T) {
+	nan := float32(math.NaN())
+
+	// A sensor that returned no number once must not freeze the channel
+	if got := applyHysteresis(nan, 45, 2); got != 45 {
+		t.Fatalf("applyHysteresis(NaN, 45, 2) = %v, want 45", got)
+	}
+
+	profile := coolingHotGraphProfile()
+	profile.Hysteresis = 2
+	loop := newCoolingLoop(profile, true)
+	loop.tick(coolingAt(0), nan, true)
+	decision := loop.tick(coolingAt(3), 70, true)
+	if decision.temp != 70 || decision.duty != 100 {
+		t.Fatalf("tick after a NaN sample = %+v, want duty 100 at 70 degrees", decision)
+	}
+
+	// A later NaN passes through for that tick only
+	loop.tick(coolingAt(6), nan, true)
+	decision = loop.tick(coolingAt(9), 50, true)
+	if decision.temp != 50 || decision.duty != 40 {
+		t.Fatalf("tick after a second NaN sample = %+v, want duty 40 at 50 degrees", decision)
 	}
 }

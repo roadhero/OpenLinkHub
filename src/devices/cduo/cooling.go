@@ -48,9 +48,10 @@ type coolingDecision struct {
 }
 
 // applyHysteresis will return the effective temperature for a new sample. A
-// rise is followed at once, a fall is followed h degrees behind.
+// rise is followed at once, a fall is followed h degrees behind. A value that
+// is not a number on either side is not held: the new sample is returned.
 func applyHysteresis(eff, temp, h float32) float32 {
-	if h <= 0 || temp >= eff {
+	if h <= 0 || !(temp < eff) {
 		return temp
 	}
 	if temp+h < eff {
