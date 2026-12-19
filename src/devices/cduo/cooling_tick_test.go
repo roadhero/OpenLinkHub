@@ -680,3 +680,22 @@ func TestCoolingTick_UnacknowledgedWriteThenRevertIsWritten(t *testing.T) {
 		t.Fatalf("after reverting: duty %d confirmed %v, want 100 confirmed", channel.Duty, channel.DutyConfirmed)
 	}
 }
+
+func TestCoolingTick_StepFallbackDoesNotBecomeHeldDuty(t *testing.T) {
+	profile := coolingHotProbeProfile()
+	profile.FallbackFans = 60
+	d, hub, clock, state := newCoolingHotFaultedDevice(t, profile, false)
+	coolingExpectChannel(t, d, 0, 60, coolingStateProbeUnavailable, 60)
+
+	// The probe comes back at a temperature above every step
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 950}
+	for i := 0; i < 5; i++ {
+		coolingTickAfter(d, clock, state, false, 3*time.Second)
+		coolingExpectChannel(t, d, 0, 60, coolingStateProbeUnavailable, 60)
+	}
+
+	// Recovered with no matching step: the duty held is the last one a step
+	// gave (100), not the fallback duty
+	coolingTickAfter(d, clock, state, false, 3*time.Second)
+	coolingExpectChannel(t, d, 0, 100, coolingStateOk, 0)
+}

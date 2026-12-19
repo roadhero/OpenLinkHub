@@ -81,7 +81,9 @@ func newCoolingLoop(profile *temperatures.TemperatureProfileData, graph bool) *c
 
 func (l *coolingLoop) tick(now time.Time, temp float32, valid bool) coolingDecision {
 	decision := l.channel.decide(now, l.profile, l.graph, l.pump, temp, valid, l.prev)
-	l.prev = decision.duty
+	if !decision.fallback {
+		l.prev = decision.duty
+	}
 	if decision.write {
 		l.attempts = append(l.attempts, decision.duty)
 		if l.failNext {

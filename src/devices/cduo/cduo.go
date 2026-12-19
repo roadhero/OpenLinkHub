@@ -2875,7 +2875,11 @@ func (d *Device) coolingTick(state *coolingTickState, graph bool) {
 		}
 
 		decision := channel.decide(now, profiles, graph, fan.pump, temp, valid, prev)
-		state.speeds[fan.id] = decision.duty
+		if !decision.fallback {
+			// What a step profile holds when no step matches. A fallback speed
+			// is not carried over into normal operation.
+			state.speeds[fan.id] = decision.duty
+		}
 		decisions[fan.id] = decision
 		if decision.write {
 			pending[fan.id] = decision.duty
