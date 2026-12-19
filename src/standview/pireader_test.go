@@ -208,3 +208,37 @@ func TestPiReaderNeverWrites(t *testing.T) {
 		}
 	}
 }
+
+// A value no Pi can produce is a broken read, not a reading: it must not be
+// shown and must not raise a temperature or fan fault.
+func TestPiReaderRejectsImplausibleValues(t *testing.T) {
+	tests := []struct {
+		name     string
+		index    string
+		file     string
+		content  string
+		wantTemp bool
+		wantRpm  bool
+	}{
+		{"temperature below -40", "0", "temp1_input", "-40001\n", false, true},
+		{"temperature above 150", "0", "temp1_input", "150001\n", false, true},
+		{"temperature at -40", "0", "temp1_input", "-40000\n", true, true},
+		{"temperature at 150", "0", "temp1_input", "150000\n", true, true},
+		{"tach above 30000", "3", "fan1_input", "30001\n", true, false},
+		{"tach at 30000", "3", "fan1_input", "30000\n", true, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tree := newPiTree(t)
+			tree.write(test.index, test.file, test.content)
+
+			reading, _ := NewPiReader(tree.root).Read()
+			if (reading.TempC != nil) != test.wantTemp {
+				t.Fatalf("tempC = %v, want readable %v", reading.TempC, test.wantTemp)
+			}
+			if (reading.Rpm != nil) != test.wantRpm {
+				t.Fatalf("rpm = %v, want readable %v", reading.Rpm, test.wantRpm)
+			}
+		})
+	}
+}

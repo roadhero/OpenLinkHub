@@ -18,6 +18,11 @@ const (
 	piCpuDevice = "cpu_thermal" // temp1_input, millidegrees Celsius
 	piFanDevice = "pwmfan"      // fan1_input, RPM; pwm1, 0-255
 	piPwmMax    = 255
+
+	// Anything outside these is a broken read, not a reading.
+	piTempMinMilli = -40000
+	piTempMaxMilli = 150000
+	piRpmMax       = 30000
 )
 
 // PiReading is one pass over the Raspberry Pi's own sensors. A nil value was
@@ -45,7 +50,8 @@ func NewPiReader(root string) *PiReader {
 // a host that has neither device.
 func (r *PiReader) Read() (reading PiReading, ok bool) {
 	if dir, found := r.find(piCpuDevice); found {
-		if milli, valid := readInt(filepath.Join(dir, "temp1_input")); valid {
+		milli, valid := readInt(filepath.Join(dir, "temp1_input"))
+		if valid && milli >= piTempMinMilli && milli <= piTempMaxMilli {
 			temp := math.Round(float64(milli)/100) / 10
 			reading.TempC = &temp
 		}
@@ -53,7 +59,7 @@ func (r *PiReader) Read() (reading PiReading, ok bool) {
 
 	if dir, found := r.find(piFanDevice); found {
 		reading.FanPresent = true
-		if rpm, valid := readInt(filepath.Join(dir, "fan1_input")); valid && rpm >= 0 {
+		if rpm, valid := readInt(filepath.Join(dir, "fan1_input")); valid && rpm >= 0 && rpm <= piRpmMax {
 			reading.Rpm = &rpm
 		}
 		if pwm, valid := readInt(filepath.Join(dir, "pwm1")); valid && pwm >= 0 && pwm <= piPwmMax {
