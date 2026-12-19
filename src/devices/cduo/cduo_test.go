@@ -317,3 +317,82 @@ func TestGetTemperatureProbeTemperature_AbsentOrFanChannelIsZero(t *testing.T) {
 		t.Errorf("probe channel = %v, want 31.7", got)
 	}
 }
+
+func TestUpdateDeviceSpeed_WriteError(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	d.getDevices()
+	hub.writeErr = errUSB
+
+	if got := d.UpdateDeviceSpeed(0, 70); got != 0 {
+		t.Errorf("UpdateDeviceSpeed() = %d on a failed write, want 0", got)
+	}
+}
+
+func TestUpdateDeviceSpeed_Acknowledged(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	d.getDevices()
+
+	if got := d.UpdateDeviceSpeed(0, 70); got != 1 {
+		t.Fatalf("UpdateDeviceSpeed() = %d, want 1", got)
+	}
+	if len(hub.speedWrites) != 1 {
+		t.Fatalf("speed writes = %d, want 1", len(hub.speedWrites))
+	}
+	if speeds := speedsOf(t, hub.speedWrites[0]); speeds[0] != 70 {
+		t.Errorf("speeds = %v, want channel 0 at 70", speeds)
+	}
+}
+
+func TestSetSpeed_NackThenAck(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.speedAcks = []byte{0x01, 0x00}
+
+	if ok := d.setSpeed(map[int]byte{0: 60}, 0); !ok {
+		t.Error("setSpeed() = false, want true after the hub acknowledged the retry")
+	}
+	if len(hub.speedWrites) != 2 {
+		t.Errorf("speed writes = %d, want 2", len(hub.speedWrites))
+	}
+}
+
+func TestSetSpeed_WriteError(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.writeErr = errUSB
+
+	if ok := d.setSpeed(map[int]byte{0: 60}, 0); ok {
+		t.Error("setSpeed() = true on a failed write, want false")
+	}
+}
+
+func TestSetSpeed_ReadError(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.readErr = errUSB
+
+	if ok := d.setSpeed(map[int]byte{0: 60}, 0); ok {
+		t.Error("setSpeed() = true without a reply from the hub, want false")
+	}
+}
+
+func TestSetSpeed_NackThenWriteError(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.speedAcks = []byte{0x01}
+	hub.onSpeedWrite = func() { hub.writeErr = errUSB }
+
+	if ok := d.setSpeed(map[int]byte{0: 60}, 0); ok {
+		t.Error("setSpeed() = true when the retry failed, want false")
+	}
+}
+
+func TestSetSpeed_AfterExit(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	d.Exit = true
+
+	if ok := d.setSpeed(map[int]byte{0: 60}, 0); ok {
+		t.Error("setSpeed() = true on a stopped device, want false")
+	}
+	if len(hub.speedWrites) != 0 {
+		t.Errorf("speed writes = %d, want 0", len(hub.speedWrites))
+	}
+}

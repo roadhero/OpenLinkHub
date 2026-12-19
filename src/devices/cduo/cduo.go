@@ -2422,10 +2422,11 @@ func (d *Device) saveDeviceProfile() {
 	d.loadDeviceProfiles()
 }
 
-// setSpeed will generate a speed buffer and send it to a device
-func (d *Device) setSpeed(data map[int]byte, mode uint8) {
+// setSpeed will generate a speed buffer and send it to a device.
+// It returns true only when the device acknowledged the new speed.
+func (d *Device) setSpeed(data map[int]byte, mode uint8) bool {
 	if d.Exit {
-		return
+		return false
 	}
 
 	buffer := make([]byte, len(data)*4+1)
@@ -2446,19 +2447,27 @@ func (d *Device) setSpeed(data map[int]byte, mode uint8) {
 	}
 
 	response := d.write(modeSetSpeed, dataTypeSetSpeed, buffer, 2, "setSpeed")
-	if len(response) >= 4 {
-		if response[2] != 0x00 {
-			m := 0
-			for {
-				m++
-				response = d.write(modeSetSpeed, dataTypeSetSpeed, buffer, 2, "setSpeed")
-				if response[2] == 0x00 || m > 20 {
-					break
-				}
-				time.Sleep(100 * time.Millisecond)
+	if len(response) < 4 {
+		return false
+	}
+	if response[2] != 0x00 {
+		m := 0
+		for {
+			m++
+			response = d.write(modeSetSpeed, dataTypeSetSpeed, buffer, 2, "setSpeed")
+			if len(response) < 4 {
+				return false
 			}
+			if response[2] == 0x00 {
+				break
+			}
+			if m > 20 {
+				return false
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
+	return true
 }
 
 // updateDeviceSpeed will update device speed based on a temperature reading
@@ -2657,7 +2666,10 @@ func (d *Device) updateDeviceSpeed() {
 							} else {
 								channelSpeeds[device.ChannelId] = byte(fans)
 							}
-							d.setSpeed(channelSpeeds, 0)
+							if !d.setSpeed(channelSpeeds, 0) {
+								// Not applied, try again on the next tick
+								delete(tmp, device.ChannelId)
+							}
 						}
 
 						if d.Debug {
@@ -2694,7 +2706,10 @@ func (d *Device) updateDeviceSpeed() {
 									} else {
 										channelSpeeds[device.ChannelId] = byte(profile.Fans)
 									}
-									d.setSpeed(channelSpeeds, 0)
+									if !d.setSpeed(channelSpeeds, 0) {
+										// Not applied, try again on the next tick
+										delete(tmp, device.ChannelId)
+									}
 								}
 							}
 						}
@@ -2726,7 +2741,9 @@ func (d *Device) UpdateDeviceSpeed(channelId int, value uint16) uint8 {
 			}
 		}
 		channelSpeeds[device.ChannelId] = byte(value)
-		d.setSpeed(channelSpeeds, 0)
+		if !d.setSpeed(channelSpeeds, 0) {
+			return 0
+		}
 		return 1
 	}
 	return 0
@@ -3101,7 +3118,8 @@ func (d *Device) startQueueWorker() {
 	}()
 }
 
-// write will perform write operation to the device
+// write will perform write operation to the device.
+// It returns the device response, or nil when the write was not completed.
 func (d *Device) write(endpoint, bufferType, data []byte, extra int, caller string) []byte {
 	d.deviceLock.Lock()
 	defer d.deviceLock.Unlock()
@@ -3111,33 +3129,32 @@ func (d *Device) write(endpoint, bufferType, data []byte, extra int, caller stri
 	copy(buffer[headerWriteSize:headerWriteSize+len(bufferType)], bufferType)
 	copy(buffer[headerWriteSize+len(bufferType):], data)
 
-	bufferR := make([]byte, bufferSize)
 	if d.Exit {
-		return bufferR
+		return nil
 	}
 
 	_, err := d.transfer(cmdCloseEndpoint, endpoint, caller)
 	if err != nil {
 		logger.Log(logger.Fields{"error": err, "serial": d.Serial}).Error("Unable to close endpoint")
-		return bufferR
+		return nil
 	}
 
 	_, err = d.transfer(cmdOpenEndpoint, endpoint, caller)
 	if err != nil {
 		logger.Log(logger.Fields{"error": err, "serial": d.Serial}).Error("Unable to open endpoint")
-		return bufferR
+		return nil
 	}
 
-	bufferR, err = d.transfer(cmdWrite, buffer, caller)
+	bufferR, err := d.transfer(cmdWrite, buffer, caller)
 	if err != nil {
 		logger.Log(logger.Fields{"error": err, "serial": d.Serial}).Error("Unable to write to endpoint")
-		return bufferR
+		return nil
 	}
 
 	_, err = d.transfer(cmdCloseEndpoint, endpoint, caller)
 	if err != nil {
 		logger.Log(logger.Fields{"error": err, "serial": d.Serial}).Error("Unable to close endpoint")
-		return bufferR
+		return nil
 	}
 
 	return bufferR
