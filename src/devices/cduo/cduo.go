@@ -1274,9 +1274,14 @@ func (d *Device) getDeviceData() {
 		if status == 0x03 {
 			if _, ok := d.Devices[m]; !ok {
 				if connectedBefore[m] {
-					// Fan appeared after startup
-					d.addDevice(m, d.newFan(i))
-					d.setSpeed(map[int]byte{m: byte(defaultSpeedValue)}, 0)
+					// Fan appeared after startup. The default speed goes out
+					// before the fan is registered: from then on the speed loop
+					// drives it and its speed must not be overwritten.
+					fan := d.newFan(i)
+					fan.DutyConfirmed = d.setSpeed(map[int]byte{m: byte(defaultSpeedValue)}, 0)
+					fan.Duty = int16(defaultSpeedValue)
+					fan.dutyAt = d.now()
+					d.addDevice(m, fan)
 					logger.Log(logger.Fields{"serial": d.Serial, "channelId": m}).Info("Fan detected after startup")
 				} else {
 					connectedNow[m] = true

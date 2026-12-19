@@ -1272,3 +1272,46 @@ func TestSetSpeed_ExitDuringWrite(t *testing.T) {
 		t.Errorf("duty = %d confirmed %v, want 60 not confirmed", d.Devices[0].Duty, d.Devices[0].DutyConfirmed)
 	}
 }
+
+// The speed loop starts driving a fan as soon as it is registered, so the
+// default speed has to be on the wire before that, not after.
+func TestGetDeviceData_LateFanDefaultSentBeforeRegistration(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	d.getDevices()
+
+	registeredAtWrite := false
+	hub.onSpeedWrite = func() {
+		_, registeredAtWrite = d.Devices[0]
+	}
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	pollAfter(d, clock, time.Second)
+	pollAfter(d, clock, time.Second)
+
+	if len(hub.speedWrites) != 1 {
+		t.Fatalf("speed writes = %d, want 1 default speed", len(hub.speedWrites))
+	}
+	if registeredAtWrite {
+		t.Error("fan was registered before its default speed was sent")
+	}
+	fan := channelOf(t, d.Snapshot(), 0)
+	if fan.Duty != defaultSpeedValue || !fan.DutyConfirmed || !fan.DutyAt.Equal(clock.Now()) {
+		t.Errorf("fan duty = %d confirmed %v at %v, want the default %d confirmed at %v", fan.Duty, fan.DutyConfirmed, fan.DutyAt, defaultSpeedValue, clock.Now())
+	}
+}
+
+func TestGetDeviceData_LateFanDefaultNotAcknowledged(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	d.getDevices()
+
+	// The reply to the default speed never arrives
+	hub.onSpeedWrite = func() { hub.readErr = errUSB }
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	pollAfter(d, clock, time.Second)
+	pollAfter(d, clock, time.Second)
+	hub.readErr = nil
+
+	fan := channelOf(t, d.Snapshot(), 0)
+	if fan.Duty != defaultSpeedValue || fan.DutyConfirmed {
+		t.Errorf("fan duty = %d confirmed %v, want the default %d not confirmed", fan.Duty, fan.DutyConfirmed, defaultSpeedValue)
+	}
+}
