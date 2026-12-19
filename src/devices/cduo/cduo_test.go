@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -501,7 +503,7 @@ func TestGetDeviceData_LateFan(t *testing.T) {
 
 	// The tach signal shows up after startup
 	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
-	d.getDeviceData()
+	pollUntilRegistered(d)
 
 	fan, ok := d.Devices[0]
 	if !ok {
@@ -538,7 +540,7 @@ func TestGetDeviceData_LateProbe(t *testing.T) {
 	}
 
 	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
-	d.getDeviceData()
+	pollUntilRegistered(d)
 
 	probe, ok := d.Devices[2]
 	if !ok {
@@ -587,7 +589,7 @@ func TestGetDeviceData_DiscoveryDoesNotMutateOldMap(t *testing.T) {
 	before := d.Devices
 
 	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
-	d.getDeviceData()
+	pollUntilRegistered(d)
 
 	if len(before) != 1 {
 		t.Errorf("map held from before discovery has %d channels, want 1", len(before))
@@ -608,7 +610,7 @@ func TestGetDeviceData_DiscoversAfterFailedStartupRead(t *testing.T) {
 	d.getDevices()
 
 	hub.readErr = nil
-	d.getDeviceData()
+	pollUntilRegistered(d)
 
 	if _, ok := d.Devices[0]; !ok {
 		t.Errorf("fan not registered as channel 0 after recovery: %v", d.Devices)
@@ -616,6 +618,13 @@ func TestGetDeviceData_DiscoversAfterFailedStartupRead(t *testing.T) {
 	if _, ok := d.Devices[2]; !ok {
 		t.Errorf("probe not registered as channel 2 after recovery: %v", d.Devices)
 	}
+}
+
+// pollUntilRegistered runs the two polls in a row that a channel appearing
+// after startup needs before it is registered
+func pollUntilRegistered(d *Device) {
+	d.getDeviceData()
+	d.getDeviceData()
 }
 
 // pollAfter moves the clock forward and runs one poll
@@ -995,7 +1004,7 @@ func TestSnapshot_DutyOfLateFan(t *testing.T) {
 	d.getDevices()
 
 	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
-	d.getDeviceData()
+	pollUntilRegistered(d)
 
 	fan := channelOf(t, d.Snapshot(), 0)
 	if fan.Duty != defaultSpeedValue || !fan.DutyConfirmed {
@@ -1127,5 +1136,110 @@ func TestSaveDeviceProfile_ConcurrentWithDiscovery(t *testing.T) {
 	d.saveDeviceProfile()
 	if got := len(d.DeviceProfile.Labels); got != 4 {
 		t.Errorf("saved labels = %d, want 4", got)
+	}
+}
+
+// channelIds returns the registered channel ids in order
+func channelIds(d *Device) []int {
+	ids := make([]int, 0, len(d.Devices))
+	for id := range d.Devices {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	return ids
+}
+
+func TestGetDevices_GarbageCountRegistersOnlyRealPorts(t *testing.T) {
+	d, hub, _ := newTestDevice()
+	hub.fans[0].status = fanConnected
+	hub.probes[0].status = probeConnected
+	hub.fanCount = 200
+	hub.probeCount = 200
+
+	d.getDevices()
+
+	if got := channelIds(d); !slices.Equal(got, []int{0, 2}) {
+		t.Errorf("channels = %v, want [0 2]", got)
+	}
+}
+
+func TestGetDeviceData_GarbageCountRegistersOnlyRealPorts(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	d.getDevices()
+
+	hub.fanCount = 200
+	hub.probeCount = 200
+	for i := 0; i < 3; i++ {
+		pollAfter(d, clock, time.Second)
+	}
+
+	if got := channelIds(d); !slices.Equal(got, []int{0, 2}) {
+		t.Errorf("channels = %v, want [0 2]", got)
+	}
+	if got := d.Devices[2].Temperature; got != float32(31.7) {
+		t.Errorf("probe temperature = %v, want 31.7 read from channel 2", got)
+	}
+}
+
+func TestGetDeviceData_StatusBlipDoesNotRegister(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	d.getDevices()
+
+	// One poll reports both ports connected, the next one does not
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	pollAfter(d, clock, time.Second)
+	hub.fans[0].status = fanDisconnected
+	hub.probes[0].status = probeMissing
+	pollAfter(d, clock, time.Second)
+
+	// A second blip later on is not the second poll in a row either
+	hub.fans[0].status = fanConnected
+	hub.probes[0].status = probeConnected
+	pollAfter(d, clock, time.Second)
+
+	if got := channelIds(d); len(got) != 0 {
+		t.Errorf("channels = %v after single-poll blips, want none", got)
+	}
+	if len(hub.speedWrites) != 0 {
+		t.Errorf("speed writes = %d, want 0", len(hub.speedWrites))
+	}
+}
+
+func TestGetDeviceData_FailedPollBetweenDoesNotRegister(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	d.getDevices()
+
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	pollAfter(d, clock, time.Second)
+	hub.readErr = errUSB
+	pollAfter(d, clock, time.Second)
+	hub.readErr = nil
+	pollAfter(d, clock, time.Second)
+
+	if got := channelIds(d); len(got) != 0 {
+		t.Errorf("channels = %v with a failed poll in between, want none", got)
+	}
+}
+
+func TestGetDeviceData_TwoConsecutivePollsRegister(t *testing.T) {
+	d, hub, clock := newTestDevice()
+	d.getDevices()
+
+	hub.fans[0] = fakeFan{status: fanConnected, rpm: 900}
+	hub.probes[0] = fakeProbe{status: probeConnected, tenths: 317}
+	pollAfter(d, clock, time.Second)
+	if got := channelIds(d); len(got) != 0 {
+		t.Fatalf("channels = %v after the first poll, want none yet", got)
+	}
+
+	pollAfter(d, clock, time.Second)
+	if got := channelIds(d); !slices.Equal(got, []int{0, 2}) {
+		t.Fatalf("channels = %v after the second poll, want [0 2]", got)
+	}
+	if d.Devices[0].Rpm != 900 || d.Devices[2].Temperature != float32(31.7) {
+		t.Errorf("readings = %d RPM / %v, want 900 / 31.7 from the registering poll", d.Devices[0].Rpm, d.Devices[2].Temperature)
 	}
 }

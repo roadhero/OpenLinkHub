@@ -477,6 +477,7 @@ func TestSetCoolingManual_MarksFansIncludingLateOnes(t *testing.T) {
 
 	hub.fans[1] = fakeFan{status: fanConnected, rpm: 800}
 	pollAfter(d, clock, time.Second)
+	pollAfter(d, clock, time.Second)
 	if got := channelOf(t, d.Snapshot(), 1).CoolingState; got != coolingStateManual {
 		t.Fatalf("late fan state = %q, want manual", got)
 	}

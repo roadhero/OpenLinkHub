@@ -60,6 +60,8 @@ var (
 	headerWriteSize            = 4
 	deviceRefreshInterval      = 1000
 	deviceStaleInterval        = 5000
+	fanPortAmount              = 2
+	probePortAmount            = 2
 	defaultSpeedValue          = 50
 	temperaturePullingInterval = 3000
 	ledStartIndex              = 6
@@ -253,7 +255,8 @@ type Device struct {
 	RGBModes           []string
 	queue              chan []byte
 	instance           *common.Device
-	UpdatedAt          int64 `json:"updatedAt"` // Unix ms of the last poll where every read succeeded, 0 = never
+	lateChannels       map[int]bool // Unregistered channels the last complete poll reported connected
+	UpdatedAt          int64        `json:"updatedAt"` // Unix ms of the last poll where every read succeeded, 0 = never
 	lastRead           time.Time
 	stateMu            sync.RWMutex // Guards channel readings, duty, timestamps and the Devices map swap for Snapshot
 	coolingManual      bool
@@ -1227,6 +1230,13 @@ func (d *Device) getDeviceData() {
 	now := d.now()
 	defer d.expireDeviceData(now)
 
+	// A channel found after startup is registered only when two polls in a
+	// row report it connected, so a single bad frame cannot add one. A failed
+	// poll starts the count over.
+	connectedBefore := d.lateChannels
+	connectedNow := map[int]bool{}
+	d.lateChannels = nil
+
 	// Channels
 	channels := d.read(modeGetFans, "getDeviceData")
 	if channels == nil {
@@ -1244,7 +1254,7 @@ func (d *Device) getDeviceData() {
 	if response == nil {
 		return
 	}
-	amount := d.getChannelAmount(channels)
+	amount := min(d.getChannelAmount(channels), fanPortAmount)
 	sensorData := response[6:]
 	if d.Debug {
 		logger.Log(logger.Fields{"serial": d.Serial, "response": fmt.Sprintf("% 2x", response), "data": fmt.Sprintf("% 2x", sensorData), "amount": amount}).Info("getDeviceData() - Fans")
@@ -1263,10 +1273,14 @@ func (d *Device) getDeviceData() {
 		status := channels[6:][i]
 		if status == 0x03 {
 			if _, ok := d.Devices[m]; !ok {
-				// Fan appeared after startup
-				d.addDevice(m, d.newFan(i))
-				d.setSpeed(map[int]byte{m: byte(defaultSpeedValue)}, 0)
-				logger.Log(logger.Fields{"serial": d.Serial, "channelId": m}).Info("Fan detected after startup")
+				if connectedBefore[m] {
+					// Fan appeared after startup
+					d.addDevice(m, d.newFan(i))
+					d.setSpeed(map[int]byte{m: byte(defaultSpeedValue)}, 0)
+					logger.Log(logger.Fields{"serial": d.Serial, "channelId": m}).Info("Fan detected after startup")
+				} else {
+					connectedNow[m] = true
+				}
 			}
 			if _, ok := d.Devices[m]; ok {
 				// A connected fan reporting 0 is a valid reading of a stopped fan
@@ -1288,8 +1302,11 @@ func (d *Device) getDeviceData() {
 	if response == nil {
 		return
 	}
-	amount = d.getChannelAmount(response)
+	amount = min(d.getChannelAmount(response), probePortAmount)
 	sensorData = response[6:]
+
+	// Probe channels follow the fan ports, whatever the fan frame reported
+	m = fanPortAmount
 
 	if d.Debug {
 		logger.Log(logger.Fields{"serial": d.Serial, "response": fmt.Sprintf("% 2x", response), "data": fmt.Sprintf("% 2x", sensorData), "amount": amount}).Info("getDeviceData() - Probes")
@@ -1308,10 +1325,14 @@ func (d *Device) getDeviceData() {
 		status := currentSensor[0]
 		if status == 0x00 {
 			if _, ok := d.Devices[m]; !ok {
-				// Probe appeared after startup
-				d.addDevice(m, d.newProbe(i, m))
-				d.getTemperatureProbe()
-				logger.Log(logger.Fields{"serial": d.Serial, "channelId": m}).Info("Temperature probe detected after startup")
+				if connectedBefore[m] {
+					// Probe appeared after startup
+					d.addDevice(m, d.newProbe(i, m))
+					d.getTemperatureProbe()
+					logger.Log(logger.Fields{"serial": d.Serial, "channelId": m}).Info("Temperature probe detected after startup")
+				} else {
+					connectedNow[m] = true
+				}
 			}
 			if _, ok := d.Devices[m]; ok {
 				temp := float32(int16(binary.LittleEndian.Uint16(currentSensor[1:3]))) / 10.0
@@ -1330,6 +1351,8 @@ func (d *Device) getDeviceData() {
 	}
 
 	// All three reads succeeded
+	d.lateChannels = connectedNow
+
 	d.stateMu.Lock()
 	d.lastRead = now
 	d.UpdatedAt = now.UnixMilli()
@@ -2262,7 +2285,7 @@ func (d *Device) getDevices() int {
 		d.Devices = devices
 		return 0
 	}
-	amount := d.getChannelAmount(response)
+	amount := min(d.getChannelAmount(response), fanPortAmount)
 
 	if d.Debug {
 		logger.Log(logger.Fields{"serial": d.Serial, "data": fmt.Sprintf("% 2x", response), "amount": amount}).Info("getDevices()")
@@ -2289,8 +2312,11 @@ func (d *Device) getDevices() int {
 		d.Devices = devices
 		return len(devices)
 	}
-	amount = d.getChannelAmount(response)
+	amount = min(d.getChannelAmount(response), probePortAmount)
 	sensorData := response[6:]
+
+	// Probe channels follow the fan ports, whatever the fan frame reported
+	m = fanPortAmount
 
 	for i, s := 0, 0; i < amount; i, s = i+1, s+3 {
 		if s+3 > len(sensorData) {
