@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Capture every stand dashboard fixture at 1024 x 600 with headless Firefox
-# and check the results. Needs no OpenLinkHub service and no hardware.
+# Capture every stand dashboard fixture with headless Firefox and check the
+# results. Needs no OpenLinkHub service and no hardware.
 #
-# Usage: tools/stand/shoot.sh [output-dir]
+# Usage: tools/stand/shoot.sh [output-dir] [height]
+#
+# The viewport is 1024 px wide and height px tall: 600 (the default) to 768,
+# the range the page fills. Use one output directory per height.
 #
 # Firefox is a snap here, so the profile and the output directory must be
 # visible (non-hidden) paths under $HOME; the snap cannot see /tmp.
@@ -11,10 +14,19 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PAGE_DIR="$ROOT/static/stand"
 OUT_DIR="${1:-$HOME/olh-stand-shots}"
+HEIGHT="${2:-600}"
 PROFILE_DIR="${STAND_FF_PROFILE:-$HOME/olh-stand-ff-profile}"
 FIREFOX="${FIREFOX:-firefox}"
 PORT=8765
 BASE_URL="http://127.0.0.1:$PORT"
+
+case "$HEIGHT" in
+    ''|*[!0-9]*) echo "shoot: height must be a number of pixels" >&2; exit 2 ;;
+esac
+if [ "$HEIGHT" -lt 600 ] || [ "$HEIGHT" -gt 768 ]; then
+    echo "shoot: height must be between 600 and 768" >&2
+    exit 2
+fi
 
 for dir in "$OUT_DIR" "$PROFILE_DIR"; do
     case "$dir" in
@@ -72,7 +84,7 @@ for name in "${names[@]}"; do
     # --no-remote and a dedicated profile keep this apart from any Firefox
     # that is already open on the desktop.
     if ! timeout 90 "$FIREFOX" --headless --no-remote --profile "$PROFILE_DIR" \
-        --window-size=1024,600 --screenshot "$target" \
+        --window-size="1024,$HEIGHT" --screenshot "$target" \
         "$BASE_URL/?fixture=$name" >/dev/null 2>&1; then
         echo "shoot: Firefox failed on $name" >&2
     fi
@@ -81,4 +93,4 @@ for name in "${names[@]}"; do
     fi
 done
 
-python3 "$ROOT/tools/stand/check.py" "$OUT_DIR" "${names[@]}"
+python3 "$ROOT/tools/stand/check.py" --height "$HEIGHT" "$OUT_DIR" "${names[@]}"
