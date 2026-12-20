@@ -633,6 +633,88 @@ $ curl -X GET http://127.0.0.1:27003/api/media/playback --silent | jq
 }
 
 ```
+### Get stand status (Commander DUO, see docs/stand-dashboard.md)
+```bash
+$ curl -X GET http://127.0.0.1:27003/api/stand/status --silent | jq
+{
+  "code": 200,
+  "status": 1,
+  "data": {
+    "v": 1,
+    "serviceUptimeMs": 734000,
+    "mode": "automatic",
+    "faults": [],
+    "controller": {
+      "present": true,
+      "online": true,
+      "lastReadAgeMs": 420
+    },
+    "probe": {
+      "channelId": 2,
+      "label": "Stand temperature",
+      "present": true,
+      "valid": true,
+      "stale": false,
+      "tempC": 35.8,
+      "ageMs": 800,
+      "lastValidTempC": 35.8
+    },
+    "fan": {
+      "channelId": 0,
+      "present": true,
+      "valid": true,
+      "stale": false,
+      "rpm": 1240,
+      "ageMs": 800
+    },
+    "duty": {
+      "known": true,
+      "percent": 58,
+      "confirmed": true,
+      "source": "curve",
+      "ageMs": 2100
+    },
+    "cooling": {
+      "probeFault": false,
+      "fallbackActive": false,
+      "fallbackDuty": null,
+      "sensorChannelId": 2,
+      "profile": "Stand"
+    },
+    "history": {
+      "stepMs": 5000,
+      "newestAgeMs": 800,
+      "tempC": [31.2, 31.4, 31.3, ...]
+    },
+    "pi": {
+      "ageMs": 600,
+      "faults": [],
+      "cpu": {
+        "tempC": 57.9
+      },
+      "fan": {
+        "rpm": 841
+      },
+      "pwm": {
+        "raw": 75,
+        "percent": 29
+      }
+    }
+  }
+}
+```
+### Get Commander DUO channel state (see docs/commander-duo-cooling.md)
+```bash
+$ curl -X GET http://127.0.0.1:27003/api/devices/40027074EFEBF2568288ACE590128B30 --silent | jq '.device.devices."0" | {rpm, updatedAt, duty, dutyConfirmed, coolingState, coolingTemp}'
+{
+  "rpm": 1240,
+  "updatedAt": 1797716400000,
+  "duty": 58,
+  "dutyConfirmed": true,
+  "coolingState": "ok",
+  "coolingTemp": 35.8
+}
+```
 ### Create temperature profile - CPU
 ```bash
 $ curl -X POST http://127.0.0.1:27003/api/temperatures/new -d '{"profile":"CPU", "sensor":0}' --silent | jq
@@ -648,6 +730,10 @@ $ curl -X POST http://127.0.0.1:27003/api/temperatures/new -d '{"profile":"GPU",
 ### Create temperature profile - Static
 ```bash
 $ curl -X POST http://127.0.0.1:27003/api/temperatures/new -d '{"profile":"GPU", "sensor":2, "static":true}' --silent | jq
+```
+### Create temperature profile - Temperature probe with hysteresis and fallback speed (Commander DUO)
+```bash
+$ curl -X POST http://127.0.0.1:27003/api/temperatures/new -d '{"profile":"StandProbe", "sensor":4, "deviceId":"40027074EFEBF2568288ACE590128B30", "channelId":2, "hysteresis":2, "fallbackFans":100}' --silent | jq
 ```
 ### Set device speed profile
 ```bash
