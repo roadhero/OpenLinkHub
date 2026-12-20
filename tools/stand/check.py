@@ -6,7 +6,8 @@ Usage: check.py [--height N] DIR NAME [NAME ...]
 N is the viewport height the screenshots were taken at, 600 (the default) to
 768. The page keeps everything above the lower area where it is and keeps the
 Raspberry Pi band and the footer at the bottom, so the positions below are
-given for 600 and move down by N - 600.
+given for 600. The footer moves down by N - 600. The band grows with the
+height, by 36 pixels at 768, so its rule moves down by that much less.
 
 For each DIR/NAME.png:
   - the image is exactly 1024 x N (Firefox captures the full page, so any
@@ -42,6 +43,8 @@ FIXED_RULES_AT = ((512, 85), (512, 279))
 # At 600; all of these move down with the height.
 PI_RULE_AT = (512, 475)
 PI_GAP_ROWS = (476, 482)
+# How much taller the band is at the maximum height; in proportion below it.
+PI_BAND_MAX_GROWTH = 36
 FOOTER_BOX = (33, 571, 300, 588)
 BELOW_FOOTER = 590
 # Screenshots that must not show the Raspberry Pi band.
@@ -80,13 +83,14 @@ def check(path, name, height):
         if rgb.getpixel(at) != RULE:
             problems.append("the rule at %s is missing" % (at,))
 
-    pi_rule_at = (PI_RULE_AT[0], PI_RULE_AT[1] + extra)
+    band_shift = extra - round(extra * PI_BAND_MAX_GROWTH / (MAX_HEIGHT - MIN_HEIGHT))
+    pi_rule_at = (PI_RULE_AT[0], PI_RULE_AT[1] + band_shift)
     has_band = rgb.getpixel(pi_rule_at) == RULE
     if name in NO_PI_BAND and has_band:
         problems.append("the Raspberry Pi band is shown, want it hidden")
     if name not in NO_PI_BAND and not has_band:
         problems.append("the Raspberry Pi band rule is missing at %s" % (pi_rule_at,))
-    if not only_background(rgb, PI_GAP_ROWS[0] + extra, PI_GAP_ROWS[1] + extra):
+    if not only_background(rgb, PI_GAP_ROWS[0] + band_shift, PI_GAP_ROWS[1] + band_shift):
         problems.append("something is drawn right under the Raspberry Pi band rule")
 
     left, top, right, bottom = FOOTER_BOX
