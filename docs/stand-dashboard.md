@@ -61,7 +61,7 @@ never `0`; ages are milliseconds since the last valid read.
 | `v` | Document version, `1`. |
 | `serviceUptimeMs` | Time since the service started. |
 | `mode` | `automatic` or `manual`. |
-| `faults` | Applicable faults, highest priority first: `controllerOffline`, `starting`, `probeUnavailable`, `fanStalled`, `fanNoSignal`, `dataStale`. |
+| `faults` | Applicable faults, highest priority first: `starting`, `controllerOffline`, `probeUnavailable`, `fanStalled`, `fanNoSignal`, `dataStale`. `starting` and `controllerOffline` are always reported alone. |
 | `controller` | `present`, `online`, `lastReadAgeMs`. |
 | `probe` | `channelId`, `label`, `present`, `valid`, `stale`, `tempC`, `ageMs`, `lastValidTempC`. |
 | `fan` | `channelId`, `present`, `valid`, `stale`, `rpm`, `ageMs`. A valid `rpm` of `0` is a real reading. |
@@ -96,10 +96,12 @@ this.
 Fault rules:
 
 - `starting`: the service is younger than 15 s and has seen no valid reading.
+  It is checked first, so a DUO that is missing at start is reported as
+  `starting` for those 15 s and as `controllerOffline` after them.
 - `controllerOffline`: no DUO found, or the DUO stopped answering.
 - `probeUnavailable`: the cooling loop reports it has no valid probe reading, or
-  the probe has never given a reading (this also applies in manual mode, where
-  the cooling loop does not run).
+  the probe shown has never given a reading or is not fitted at all (this
+  also applies in manual mode, where the cooling loop does not run).
 - `fanStalled`: a valid 0 RPM while a duty above 0 % is requested, for 10 s.
 - `fanNoSignal`: no valid speed reading from the fan port.
 - `dataStale`: a fitted signal is older than the driver's 5 s limit and none of
@@ -113,8 +115,9 @@ keeps the trend. Every state changes text, never colour alone.
 | State | Header | Figures | Lower area |
 |---|---|---|---|
 | Service unreachable | `No data` / `Service unreachable` | all `—` | Panel: the page cannot reach OpenLinkHub; time since last contact. |
+| Waiting for the service | `Starting` / `Connecting` | all `—` | Panel "Starting up": the page has not had its first response yet. |
+| Starting up | `Starting` / `Looking for DUO` | all `—` | Panel: waiting for the first readings from the DUO. |
 | Controller offline | `No control` / `Controller offline` | all `—` | Panel: the DUO is not answering over USB; time since last contact. |
-| Starting up | `Starting` / `Looking for DUO` | all `—` | Panel: waiting for the first readings. |
 | Probe unavailable | badge `Probe unavailable`, `Fallback` when a fallback duty is active | temperature `—` with the last valid value and its age, or the live value once the probe answers again; fan and PWM live | Panel: fallback duty in use, last valid reading. While the curve's own probe is reading again but the curve has not resumed (15 s of valid readings), the panel says so; a reading from any other probe does not count. |
 | Fan not turning | badge `Fan not turning` | fan `0 RPM` with the requested duty | Panel: 0 RPM while a duty is requested. |
 | No fan signal | badge `No fan signal` | fan `—`, `no tach reading` | Panel: speed is unknown. |
@@ -123,9 +126,11 @@ keeps the trend. Every state changes text, never colour alone.
 | Curve on another sensor | `Auto · not on stand probe` (amber) | PWM marked `following another sensor` | Trend. |
 | Normal | `Auto` / `DUO connected` | live | Trend. |
 
-Other markers: `not confirmed by DUO` under the PWM figure when the hub did
-not acknowledge the last duty write; `stopped by curve` under a valid 0 RPM at
-0 % duty.
+Other markers under the PWM figure, first match only: `not confirmed by DUO`
+when the hub did not acknowledge the last duty write, `fallback duty` while
+the fallback sets the duty, `manual`, `following another sensor`. Under the
+fan figure: `stopped by curve` for a valid 0 RPM at 0 % duty (`stopped` in
+manual mode).
 
 Freshness on the page:
 
