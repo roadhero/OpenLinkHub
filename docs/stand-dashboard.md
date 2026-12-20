@@ -15,15 +15,20 @@ The page is laid out for 1024 × 600 and fills any viewport height from 600 to
 768 at that width (1024 × 768 is the other common mode of such panels). Nothing
 is scaled and nothing scrolls:
 
-- The header, the three stand figures, the Raspberry Pi band and the footer
-  keep their sizes. The band and the footer stay at the bottom.
-- All extra height goes to the lower stand area between them. The trend plot
-  grows from 100 to up to 268 pixels, so a degree takes more pixels, and its
+- The header, the three stand figures and the footer keep their sizes. The
+  Raspberry Pi band and the footer stay at the bottom.
+- The Raspberry Pi band loosens up in step with the extra height, taking 36
+  of the 168 pixels at 768: 9 more under its rule, 6 more between labels and
+  figures, 12 more above the footer, labels from 18 to 20 pixels, figures
+  from 40 to 46 with their units from 20 to 23, the title from 20 to 22. Its
+  status line keeps its size.
+- The rest (132 pixels at 768) goes to the lower stand area. The trend plot
+  grows from 100 to up to 232 pixels, so a degree takes more pixels, and its
   gridlines are chosen for the height: 2.5° apart with a label on every
   second one at 600, 1° apart with a label every 2° at 768 (for a 10° range).
 - A fault panel, and the full-panel states (service unreachable, starting,
-  controller offline), keep their text size; the text moves down by half the
-  extra height and so stays in the middle of the taller area.
+  controller offline), keep their text size; the text moves down by half of
+  what the area gains and so stays in the middle of it.
 
 Below 600 the page is the 600 layout, cut off at the bottom. Above 768 it is
 the 768 layout with empty background below. The positions given in this
@@ -287,9 +292,9 @@ fixture plus `unreachable`, stops its server and runs `tools/stand/check.py`
 the height asked for, when it contains a `#ff00ff` pixel, when the pixel at
 (5, 5) is not the page background, or when the rule that opens the Raspberry
 Pi band is missing (for `no-pi`: when it is there). It also checks that the
-two upper rules are where they are at any height, that the Pi band's rule and
-the footer text sit at their distance from the bottom, and that nothing but
-background lies under the footer. In fixture mode the page paints a magenta bar across the top when
+two upper rules are where they are at any height, that the Pi band's rule
+(132 pixels lower at 768) and the footer text (168 lower) are where the
+height puts them, and that nothing but background lies under the footer. In fixture mode the page paints a magenta bar across the top when
 any text does not fit its box, which is what the second check looks for.
 
 Firefox installed as a snap cannot see `/tmp` or hidden directories: the output
