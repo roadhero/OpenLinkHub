@@ -1,4 +1,7 @@
-/* Mounted stand dashboard: one fixed 1024 x 600 stage, no scrolling, no input. */
+/* Mounted stand dashboard: one 1024 px wide stage, no scrolling, no input.
+   The stage is as tall as the viewport between 600 and 768 px. Everything
+   down to the main row keeps its place; the Raspberry Pi band and the footer
+   stay at the bottom; the lower area in between takes all the extra height. */
 
 :root {
     --bg: #0c141b;
@@ -11,6 +14,9 @@
     --warn: #fbbf24;
     --fault: #ff6b6b;
     --dim: #6b7c86;
+
+    /* How much taller than 600 px the stage is: 0 to 168 px. */
+    --extra: clamp(0px, 100vh - 600px, 168px);
 }
 
 * {
@@ -40,7 +46,7 @@ body {
     left: 0;
     top: 0;
     width: 1024px;
-    height: 600px;
+    height: calc(600px + var(--extra));
     overflow: hidden;
     background: var(--bg);
 }
@@ -214,13 +220,21 @@ body {
 #divider-1 { left: 364px; }
 #divider-2 { left: 741px; }
 
-/* Lower area, y 280-474: the stand trend, or a stand fault panel in its place */
+/* Lower area, y 280-474 plus the extra height: the stand trend, or a stand
+   fault panel in its place */
 
 #trend,
-#panel,
-#pi-band {
+#panel {
     left: 0;
     top: 0;
+    width: 1024px;
+    height: calc(600px + var(--extra));
+}
+
+/* Laid out for the 600 px stage and moved down as a whole. */
+#pi-band {
+    left: 0;
+    top: var(--extra);
     width: 1024px;
     height: 600px;
 }
@@ -249,7 +263,7 @@ body {
     left: 0;
     top: 0;
     width: 1024px;
-    height: 600px;
+    height: calc(600px + var(--extra));
     font-size: 16px;
 }
 
@@ -260,9 +274,11 @@ body {
 #plot .point { fill: var(--accent); }
 #plot .halo { fill: var(--accent); fill-opacity: 0.25; }
 
+/* The panel text keeps its size and moves down by half the extra height, so
+   it stays in the middle of its region instead of leaving it all below. */
 #panel-title {
     left: 32px;
-    top: 308px;
+    top: calc(308px + var(--extra) / 2);
     font-size: 40px;
     font-weight: 700;
     line-height: 52px;
@@ -277,8 +293,8 @@ body {
     line-height: 28px;
 }
 
-#panel-line1 { top: 371px; color: var(--label); }
-#panel-line2 { top: 405px; color: var(--muted); }
+#panel-line1 { top: calc(371px + var(--extra) / 2); color: var(--label); }
+#panel-line2 { top: calc(405px + var(--extra) / 2); color: var(--muted); }
 
 /* Raspberry Pi band, y 476-560: secondary, display-only, never moved by a
    stand state. Hidden as a whole on a host without the Pi sensors. */
@@ -356,18 +372,18 @@ body {
 #pi-fan-label, #pi-fan { left: 539px; width: 190px; }
 #pi-pwm-label, #pi-pwm { left: 776px; width: 216px; }
 
-/* Footer, y 571-587 */
+/* Footer, y 571-587 plus the extra height */
 
 #footer-left {
     left: 33px;
-    top: 569px;
+    top: calc(569px + var(--extra));
     font-size: 16px;
     line-height: 20px;
 }
 
 #footer-debug {
     left: 412px;
-    top: 569px;
+    top: calc(569px + var(--extra));
     width: 200px;
     text-align: center;
     font-size: 16px;
@@ -377,7 +393,7 @@ body {
 
 #footer-right {
     right: 30px; /* the letter-spacing trails 1.5 px after the last glyph */
-    top: 571px;
+    top: calc(571px + var(--extra));
     font-size: 12px;
     font-weight: 700;
     line-height: 16px;

@@ -24,8 +24,12 @@
     var PLOT_RIGHT = 993;
     var LINE_RIGHT = 985;
     var PLOT_TOP = 336;
-    var PLOT_BOTTOM = 436;
-    var X_LABEL_BASELINE = 462;
+    // On the 600 px stage. A taller stage moves both down by its extra
+    // height: the plot is the part of the page that grows.
+    var PLOT_BOTTOM_MIN = 436;
+    var X_LABEL_BASELINE_MIN = 462;
+    var STAGE_WIDTH = 1024;
+    var STAGE_MIN_HEIGHT = 600;
 
     var FAULT_TEXT = {
         controllerOffline: 'Controller offline',
@@ -446,7 +450,28 @@
         return { low: low, span: span };
     }
 
-    function chartMarkup(chart) {
+    // gridFor chooses the horizontal gridlines for a plot of the given height:
+    // how many intervals, and which lines carry a label. A taller plot gets
+    // more lines at round temperatures rather than the same ones further apart.
+    function gridFor(height) {
+        if (height >= 220) {
+            return { intervals: 10, labelEvery: 2 };
+        }
+        if (height >= 150) {
+            return { intervals: 5, labelEvery: 1 };
+        }
+        return { intervals: 4, labelEvery: 2 };
+    }
+
+    // extraHeight is how much taller than 600 px the stage is; the stylesheet
+    // sizes it from the viewport.
+    function extraHeight() {
+        return Math.max(0, byId('stage').clientHeight - STAGE_MIN_HEIGHT);
+    }
+
+    function chartMarkup(chart, extra) {
+        var PLOT_BOTTOM = PLOT_BOTTOM_MIN + extra;
+        var X_LABEL_BASELINE = X_LABEL_BASELINE_MIN + extra;
         var history = chart.history.slice();
         var lastIndex = history.length - 1;
         // The current bucket is empty for a moment after each roll-over; a
@@ -469,15 +494,18 @@
             '<stop offset="0" stop-color="#61e4cf" stop-opacity="0.22"/>' +
             '<stop offset="1" stop-color="#61e4cf" stop-opacity="0"/></linearGradient></defs>';
 
-        for (var line = 0; line <= 4; line++) {
-            var gridY = PLOT_TOP + line * height / 4;
+        // Whole pixels, so every gridline is equally sharp at any height.
+        var grid = gridFor(height);
+        var line;
+        for (line = 0; line <= grid.intervals; line++) {
+            var gridY = Math.round(PLOT_TOP + line * height / grid.intervals);
             out += '<line class="grid" x1="' + PLOT_LEFT + '" x2="' + PLOT_RIGHT +
                 '" y1="' + gridY + '" y2="' + gridY + '"/>';
         }
-        [0, 0.5, 1].forEach(function (fraction) {
-            out += '<text class="axis" x="33" y="' + (PLOT_BOTTOM - fraction * height) +
-                '" dominant-baseline="central">' + (scale.low + fraction * scale.span) + '°</text>';
-        });
+        for (line = 0; line <= grid.intervals; line += grid.labelEvery) {
+            out += '<text class="axis" x="33" y="' + Math.round(PLOT_BOTTOM - line * height / grid.intervals) +
+                '" dominant-baseline="central">' + (scale.low + line * scale.span / grid.intervals) + '°</text>';
+        }
         ['\u221210 min', '\u22128', '\u22126', '\u22124', '\u22122', 'Now'].forEach(function (label, i) {
             var anchor = i === 0 ? 'start' : (i === 5 ? 'end' : 'middle');
             var labelX = PLOT_LEFT + i * (LINE_RIGHT - PLOT_LEFT) / 5;
@@ -521,7 +549,7 @@
         // After a restart the left of the plot is empty: say why, if it fits.
         var emptyWidth = firstValid === -1 ? LINE_RIGHT - PLOT_LEFT : Number(x(firstValid)) - PLOT_LEFT;
         if (chart.uptimeMs < TEN_MINUTES_MS && emptyWidth >= 220) {
-            out += '<text class="note" x="' + (PLOT_LEFT + 12) + '" y="' + (PLOT_TOP + height / 8) +
+            out += '<text class="note" x="' + (PLOT_LEFT + 12) + '" y="' + (PLOT_TOP + 12.5) +
                 '" dominant-baseline="central">Service started ' + formatAge(chart.uptimeMs) + ' ago</text>';
         }
         return out;
@@ -594,7 +622,13 @@
             setText(byId('panel-line1'), view.panel.line1);
             setText(byId('panel-line2'), view.panel.line2);
         } else {
-            byId('plot').innerHTML = chartMarkup(view.chart);
+            var extra = extraHeight();
+            var plot = byId('plot');
+            var viewBox = '0 0 ' + STAGE_WIDTH + ' ' + (STAGE_MIN_HEIGHT + extra);
+            if (plot.getAttribute('viewBox') !== viewBox) {
+                plot.setAttribute('viewBox', viewBox);
+            }
+            plot.innerHTML = chartMarkup(view.chart, extra);
         }
 
         paintPi(view.pi);
@@ -693,7 +727,8 @@
     // the screenshot check looks for.
     function overflows() {
         var root = document.documentElement;
-        if (root.scrollWidth > 1024 || root.scrollHeight > 600) {
+        var stageHeight = STAGE_MIN_HEIGHT + extraHeight();
+        if (root.scrollWidth > STAGE_WIDTH || root.scrollHeight > Math.max(stageHeight, window.innerHeight)) {
             return true;
         }
         var stage = byId('stage');
@@ -710,7 +745,7 @@
                 return true;
             }
             var box = element.getBoundingClientRect();
-            if (box.width > 0 && (box.left < 0 || box.top < 0 || box.right > 1024 || box.bottom > 600)) {
+            if (box.width > 0 && (box.left < 0 || box.top < 0 || box.right > STAGE_WIDTH || box.bottom > stageHeight)) {
                 return true;
             }
         }
@@ -752,6 +787,8 @@
     } else {
         render();
         poll();
+        // The plot is drawn for the stage height; follow it at once.
+        window.addEventListener('resize', render);
         // Independent of fetch, so a hung request cannot freeze a live look.
         setInterval(render, 1000);
     }
