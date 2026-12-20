@@ -1,12 +1,33 @@
 # Stand dashboard
 
-A fixed 1024 × 600 page for a small mounted display. It shows the stand
+A page for a small mounted display, 1024 pixels wide and 600 to 768 high. It
+shows the stand
 temperature (Commander DUO probe), the measured fan speed, the requested PWM
 duty and whether automatic cooling is working. A smaller band along the bottom
 shows the Raspberry Pi's own CPU temperature, fan speed and fan PWM. The
 stand figures are titled with the probe's label, "MacBook fan speed" and
 "PWM request"; every Pi label carries the word "Pi". It needs no touch, mouse or
 keyboard, and it only reads: closing or reloading it cannot affect cooling.
+
+## Size
+
+The page is laid out for 1024 × 600 and fills any viewport height from 600 to
+768 at that width (1024 × 768 is the other common mode of such panels). Nothing
+is scaled and nothing scrolls:
+
+- The header, the three stand figures, the Raspberry Pi band and the footer
+  keep their sizes. The band and the footer stay at the bottom.
+- All extra height goes to the lower stand area between them. The trend plot
+  grows from 100 to up to 268 pixels, so a degree takes more pixels, and its
+  gridlines are chosen for the height: 2.5° apart with a label on every
+  second one at 600, 1° apart with a label every 2° at 768 (for a 10° range).
+- A fault panel, and the full-panel states (service unreachable, starting,
+  controller offline), keep their text size; the text moves down by half the
+  extra height and so stays in the middle of the taller area.
+
+Below 600 the page is the 600 layout, cut off at the bottom. Above 768 it is
+the 768 layout with empty background below. The positions given in this
+document are those at 600.
 
 ## URL
 
@@ -251,18 +272,24 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory static/stand
 # then open http://127.0.0.1:8765/?fixture=probe-unavailable
 ```
 
-To capture and check every state at 1024 × 600 with headless Firefox:
+To capture and check every state with headless Firefox, at 1024 × 600 and at
+1024 × 768 (the optional second argument is the viewport height, 600 to 768;
+use one directory per height):
 
 ```bash
 tools/stand/shoot.sh "$HOME/olh-stand-shots"
+tools/stand/shoot.sh "$HOME/olh-stand-shots-768" 768
 ```
 
 The script serves `static/stand` on `127.0.0.1:8765`, takes one screenshot per
 fixture plus `unreachable`, stops its server and runs `tools/stand/check.py`
-(needs Pillow). The check fails when an image is not exactly 1024 × 600, when
-it contains a `#ff00ff` pixel, when the pixel at (5, 5) is not the page
-background, or when the rule that opens the Raspberry Pi band is missing (for
-`no-pi`: when it is there). In fixture mode the page paints a magenta bar across the top when
+(needs Pillow). The check fails when an image is not exactly 1024 pixels by
+the height asked for, when it contains a `#ff00ff` pixel, when the pixel at
+(5, 5) is not the page background, or when the rule that opens the Raspberry
+Pi band is missing (for `no-pi`: when it is there). It also checks that the
+two upper rules are where they are at any height, that the Pi band's rule and
+the footer text sit at their distance from the bottom, and that nothing but
+background lies under the footer. In fixture mode the page paints a magenta bar across the top when
 any text does not fit its box, which is what the second check looks for.
 
 Firefox installed as a snap cannot see `/tmp` or hidden directories: the output
@@ -281,8 +308,9 @@ is already open.
 - Start the browser only after the service answers:
   wait for HTTP 200 from `http://127.0.0.1:27003/static/stand/` first. A
   browser that starts earlier shows its own error page and does not recover.
-- Fullscreen, landscape, 100 % zoom, 1024 × 600 CSS pixels. Check on the panel
-  with `?debug=1`: the footer must read `1024 × 600 @ 1`.
+- Fullscreen, landscape, 100 % zoom, 1024 CSS pixels wide and 600 to 768 high.
+  Check on the panel with `?debug=1`: the footer must read `1024 × 600 @ 1`
+  or `1024 × 768 @ 1`, matching the display mode.
 - The Ubuntu Sans or Ubuntu font must be installed; the page ships no fonts.
 - Restart the kiosk browser after upgrading OpenLinkHub, so that it does not
   keep cached copies of the page files.
