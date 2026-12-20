@@ -25,11 +25,14 @@
     var LINE_RIGHT = 985;
     var PLOT_TOP = 336;
     // On the 600 px stage. A taller stage moves both down by its extra
-    // height: the plot is the part of the page that grows.
+    // height, less what the Raspberry Pi band takes of it (the stylesheet
+    // gives the band 36 px of the full 168).
     var PLOT_BOTTOM_MIN = 436;
     var X_LABEL_BASELINE_MIN = 462;
     var STAGE_WIDTH = 1024;
     var STAGE_MIN_HEIGHT = 600;
+    var STAGE_MAX_EXTRA = 168;
+    var PI_BAND_MAX_GROWTH = 36;
 
     var FAULT_TEXT = {
         controllerOffline: 'Controller offline',
@@ -470,8 +473,9 @@
     }
 
     function chartMarkup(chart, extra) {
-        var PLOT_BOTTOM = PLOT_BOTTOM_MIN + extra;
-        var X_LABEL_BASELINE = X_LABEL_BASELINE_MIN + extra;
+        var growth = extra - Math.round(extra * PI_BAND_MAX_GROWTH / STAGE_MAX_EXTRA);
+        var PLOT_BOTTOM = PLOT_BOTTOM_MIN + growth;
+        var X_LABEL_BASELINE = X_LABEL_BASELINE_MIN + growth;
         var history = chart.history.slice();
         var lastIndex = history.length - 1;
         // The current bucket is empty for a moment after each roll-over; a

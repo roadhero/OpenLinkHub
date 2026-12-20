@@ -1,7 +1,8 @@
 /* Mounted stand dashboard: one 1024 px wide stage, no scrolling, no input.
    The stage is as tall as the viewport between 600 and 768 px. Everything
    down to the main row keeps its place; the Raspberry Pi band and the footer
-   stay at the bottom; the lower area in between takes all the extra height. */
+   stay at the bottom. The band takes 36 of the 168 extra pixels for larger
+   figures and wider spacing; the lower stand area takes the rest. */
 
 :root {
     --bg: #0c141b;
@@ -17,6 +18,10 @@
 
     /* How much taller than 600 px the stage is: 0 to 168 px. */
     --extra: clamp(0px, 100vh - 600px, 168px);
+
+    /* The same as a fraction: 0 px at 600, 1 px at 768. Whatever grows with
+       the height is a 600 px value plus a multiple of this. */
+    --u: calc(var(--extra) / 168);
 }
 
 * {
@@ -231,10 +236,11 @@ body {
     height: calc(600px + var(--extra));
 }
 
-/* Laid out for the 600 px stage and moved down as a whole. */
+/* Laid out for the 600 px stage and moved down as a whole, less the 36 px
+   by which the band itself grows. */
 #pi-band {
     left: 0;
-    top: var(--extra);
+    top: calc(var(--extra) - 36 * var(--u));
     width: 1024px;
     height: 600px;
 }
@@ -274,11 +280,11 @@ body {
 #plot .point { fill: var(--accent); }
 #plot .halo { fill: var(--accent); fill-opacity: 0.25; }
 
-/* The panel text keeps its size and moves down by half the extra height, so
-   it stays in the middle of its region instead of leaving it all below. */
+/* The panel text keeps its size and moves down by half of what its region
+   gains (132 px of the 168), so it stays in the middle of it. */
 #panel-title {
     left: 32px;
-    top: calc(308px + var(--extra) / 2);
+    top: calc(308px + 66 * var(--u));
     font-size: 40px;
     font-weight: 700;
     line-height: 52px;
@@ -293,25 +299,31 @@ body {
     line-height: 28px;
 }
 
-#panel-line1 { top: calc(371px + var(--extra) / 2); color: var(--label); }
-#panel-line2 { top: calc(405px + var(--extra) / 2); color: var(--muted); }
+#panel-line1 { top: calc(371px + 66 * var(--u)); color: var(--label); }
+#panel-line2 { top: calc(405px + 66 * var(--u)); color: var(--muted); }
 
 /* Raspberry Pi band, y 476-560: secondary, display-only, never moved by a
-   stand state. Hidden as a whole on a host without the Pi sensors. */
+   stand state. Hidden as a whole on a host without the Pi sensors.
+
+   With extra height the band loosens up, in step with it. At 768 it is 36 px
+   taller: 9 px more under its rule, labels 18 to 20 px, 6 px more between
+   labels and figures, figures 40 to 46 px, 12 px more above the footer. The
+   status line keeps its size: its longest text has to fit beside the first
+   divider. */
 
 #rule-pi { top: 474px; }
 
 #pi-title {
     left: 32px;
-    top: 486px;
-    font-size: 20px;
+    top: calc(486px + 12 * var(--u));
+    font-size: calc(20px + 2 * var(--u));
     font-weight: 700;
-    line-height: 26px;
+    line-height: calc(26px + 2 * var(--u));
 }
 
 #pi-status {
     left: 32px;
-    top: 519px;
+    top: calc(519px + 19 * var(--u));
     max-width: 224px;
     overflow: hidden;
     font-size: 16px;
@@ -330,8 +342,8 @@ body {
 }
 
 .pi-divider {
-    top: 488px;
-    height: 62px;
+    top: calc(488px + 9 * var(--u));
+    height: calc(62px + 15 * var(--u));
 }
 
 #pi-divider-0 { left: 268px; }
@@ -339,27 +351,27 @@ body {
 #pi-divider-2 { left: 741px; }
 
 .pi-label {
-    top: 484px;
+    top: calc(484px + 9 * var(--u));
     overflow: hidden;
-    font-size: 18px;
+    font-size: calc(18px + 2 * var(--u));
     font-weight: 500;
-    line-height: 24px;
+    line-height: calc(24px + 2 * var(--u));
     color: var(--label);
 }
 
 .pi-figure {
-    top: 506px;
+    top: calc(506px + 17 * var(--u));
     display: flex;
     align-items: baseline;
     overflow: hidden;
-    font-size: 40px;
+    font-size: calc(40px + 6 * var(--u));
     font-weight: 700;
-    line-height: 46px;
+    line-height: calc(46px + 7 * var(--u));
 }
 
 .pi-figure .unit {
-    margin-left: 8px;
-    font-size: 20px;
+    margin-left: calc(8px + var(--u));
+    font-size: calc(20px + 3 * var(--u));
     font-weight: 400;
     color: var(--muted);
 }
