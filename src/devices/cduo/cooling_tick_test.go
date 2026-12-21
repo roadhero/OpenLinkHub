@@ -16,7 +16,7 @@ const (
 // coolingUseProfile stores a temperature profile under name for one test
 func coolingUseProfile(t *testing.T, name string, profile temperatures.TemperatureProfileData) {
 	t.Helper()
-	if temperatures.UpdateTemperatureProfileGraph(name, profile) != 1 {
+	if temperatures.SetTemperatureProfile(name, profile) != 1 {
 		t.Fatalf("unable to store temperature profile %s", name)
 	}
 	t.Cleanup(func() { temperatures.DeleteTemperatureProfile(name) })
